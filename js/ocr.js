@@ -4,11 +4,23 @@
 import { parseScreenshot, refineRow } from './parser.js';
 
 let workerPromise = null;
+let scriptPromise = null;
+/** Carga Tesseract.js solo cuando se necesita (al leer capturas), no al abrir la app. */
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve();
+  if (!scriptPromise) scriptPromise = new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = ok; s.onerror = () => { scriptPromise = null; fail(new Error('No se pudo cargar el motor de OCR (¿sin conexión?)')); };
+    document.head.appendChild(s);
+  });
+  return scriptPromise;
+}
 function getWorker(onLog) {
   if (!workerPromise) {
-    workerPromise = Tesseract.createWorker(['eng', 'kor'], 1, {
+    workerPromise = loadTesseract().then(() => Tesseract.createWorker(['eng', 'kor'], 1, {
       logger: m => onLog?.(m),
-    });
+    })).catch(e => { workerPromise = null; throw e; });
   }
   return workerPromise;
 }

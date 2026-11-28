@@ -1,12 +1,14 @@
 import { createStore } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity } from './match.js';
+import { computeKpis, MVP_WEIGHTS, MIN_PARTICIPATION, MIN_DEFENSES } from './dashboard.js';
+import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone } from './stats.js';
 
 // ---------- utilidades de UI ----------
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pct = v => v == null ? '–' : (v * 100).toFixed(1).replace('.', ',') + '%';
+const pct = v => v == null ? '–' : (v * 100).toFixed(1).replace('.', getLang() === 'es' ? ',' : '.') + '%';
 const main = () => $('#main');
 function heat(v) { // rojo -> blanco -> verde, como la planilla
   if (v == null) return '';
@@ -17,9 +19,12 @@ function heat(v) { // rojo -> blanco -> verde, como la planilla
 const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
 
 // ---------- estado ----------
-const state = { glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'upload', review: null };
+const state = { glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
 
 async function boot() {
+  const sel = $('#lang'); sel.value = getLang();
+  sel.onchange = () => { setLang(sel.value); renderWho?.(); if (state.user && state.clan) render(); applyLang(); };
+  observeLang();
   state.store = await createStore();
   if (new URLSearchParams(location.search).has('public')) return renderPublic();
   $('#mode').textContent = state.store.mode === 'local' ? 'Modo local (sin Firebase)' : '';
@@ -230,7 +235,7 @@ function buildReview(lists, warnings) {
     ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l,
   }));
   // ¿temporada nueva? si la mayoría de los conocidos bajan respecto del último snapshot
-  let season = last?.season || 'Temporada 1', newSeason = false;
+  let season = last?.season || t('Temporada 1'), newSeason = false;
   if (last) {
     const known = items.filter(i => last.entries[i.playerId]);
     const drops = known.filter(i => KEYS.some(k => (i[k] ?? 0) < (last.entries[i.playerId][k] ?? 0)));
@@ -370,7 +375,7 @@ async function saveReview() {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(R.date) || !R.season) { msg.innerHTML = '<span class="err-msg">Revisa fecha y temporada.</span>'; return; }
   const ids = R.items.map(i => i.playerId).filter(Boolean);
   if (new Set(ids).size !== ids.length) { msg.innerHTML = '<span class="err-msg">Hay dos filas asignadas al mismo jugador.</span>'; return; }
-  if (state.snapshots.some(s => s.date === R.date) && !confirm(`Ya existe un registro del ${R.date}. ¿Reemplazarlo?`)) return;
+  if (state.snapshots.some(s => s.date === R.date) && !confirm(t('Ya existe un registro del {d}. ¿Reemplazarlo?', { d: R.date }))) return;
   $('#save').disabled = true; msg.textContent = 'Guardando…';
   try {
     const cid = state.clan.id, pm = playerMap();
@@ -451,15 +456,79 @@ function renderSeason() {
   if (!seasons.includes(seasonSel)) seasonSel = latestSnap().season;
   const rows = seasonTable(state.snapshots, seasonSel, playerMap(), perWeek());
   const snaps = state.snapshots.filter(s => s.season === seasonSel);
+  const lastSnap = snaps[snaps.length - 1];
+  const prevSnap = previousSnapshot(state.snapshots, lastSnap);
+  const weekRows = prevSnap ? weekTable(state.snapshots, lastSnap, playerMap(), perWeek()) : null;
+  const k = computeKpis(rows, weekRows);
   main().innerHTML = `<div class="card row">
       <label class="f">Temporada<select id="season">${seasons.map(s => `<option ${s === seasonSel ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
-      <span class="muted">Fichas posibles por jugador = ${state.clan.settings?.attacksPerWeek ?? PER_WEEK} × semanas activas. Acumulado al ${esc(snaps[snaps.length - 1].date)} · ${snaps.length} semana(s) · ${rows.length} jugadores</span>
+      ${canEdit() ? `<button id="renSeason">Renombrar temporada</button>` : ''}
+      <span id="renBox" class="row" hidden><input id="renInput" maxlength="40" value="${esc(seasonSel)}"><button class="primary" id="renOk">Guardar nombre</button><button id="renCancel">Cancelar</button></span>
+      <span class="muted">Acumulado al ${esc(lastSnap.date)} · semana ${lastSnap.weekNo ?? '?'} · ${snaps.length} registro(s) · ${rows.length} jugadores</span>
       <span class="spacer"></span><button id="csv">Exportar CSV</button></div>
-    ${worstCard(rows, 'El más malo de la temporada')}
-    <div class="card">${statsTable(rows)}</div>`;
+    ${dashboardHtml(k, worstPlayer(rows))}
+    <div class="card"><h2>Tabla completa</h2><p class="muted">Posibles = ataques hechos + no hechos. WR ataque = (victorias + empates/2) ÷ posibles. WR defensa = (victorias + empates/2) ÷ defensas recibidas.</p>${statsTable(rows)}</div>`;
   $('#season').onchange = e => { seasonSel = e.target.value; renderSeason(); };
   $('#csv').onclick = () => download(`gw-${seasonSel}.csv`, toCsv(rows));
+  if ($('#renSeason')) {
+    $('#renSeason').onclick = () => { $('#renBox').hidden = false; $('#renSeason').hidden = true; $('#renInput').focus(); $('#renInput').select(); };
+    $('#renCancel').onclick = () => { $('#renBox').hidden = true; $('#renSeason').hidden = false; };
+    $('#renOk').onclick = async () => {
+      const nn = $('#renInput').value.trim();
+      if (!nn || nn === seasonSel) return renderSeason();
+      if (nn.length > 40) return alert(t('Máximo 40 caracteres.'));
+      if (seasons.includes(nn)) return alert(t('Ya existe una temporada con ese nombre.'));
+      $('#renOk').disabled = true;
+      try { await renameSeason(seasonSel, nn); seasonSel = nn; renderSeason(); }
+      catch (e) { alert(e.message); renderSeason(); }
+    };
+  }
   bindSort(renderSeason);
+}
+
+/** Renombra la temporada: reescribe el campo `season` de todos sus registros. */
+async function renameSeason(from, to) {
+  for (const s of state.snapshots.filter(x => x.season === from))
+    await state.store.saveSnapshot(state.clan.id, { date: s.date, season: to, weekNo: s.weekNo ?? 1, possibleAttacks: s.possibleAttacks, entries: s.entries });
+  await reloadData();
+}
+
+function kpiCard(icon, title, who, lines, cls = '') {
+  return `<div class="kpi ${cls}"><div class="kpi-t">${icon} ${title}</div>
+    <div class="kpi-v">${who ? esc(who.name) : '–'}${who?.rank != null ? `<span class="kpi-r">S.Rank.${who.rank}</span>` : ''}</div>
+    <div class="kpi-s">${who ? lines : ''}</div></div>`;
+}
+function topList(title, list, valueFn) {
+  return `<div class="card"><h3>${title}</h3><ol class="top">${list.map(r => `<li><span>${esc(r.name)}</span><b>${valueFn(r)}</b></li>`).join('') || '<li class="muted">–</li>'}</ol></div>`;
+}
+function dashboardHtml(k, worst) {
+  const c = k.clan;
+  const weekStar = k.weekStars[0];
+  return `<div class="strip">
+      <div><b>${c.players}</b><span>jugadores activos</span></div>
+      <div><b>${c.attacks}</b><span>ataques totales</span></div>
+      <div><b>${pct(c.atkWr)}</b><span>WR ataque del clan</span></div>
+      <div><b>${pct(c.defWr)}</b><span>WR defensa del clan</span></div>
+      <div><b>${pct(c.participation)}</b><span>participación</span></div>
+      <div><b>${c.undone}</b><span>no hechos</span></div>
+    </div>
+    <div class="kpis">
+      ${kpiCard('🏆', 'MVP de la temporada', k.mvp, k.mvp ? `${k.mvp.mvp.toFixed(1)} pts · WR ataque ${pct(k.mvp.atkWr)} · participación ${pct(k.mvp.participation)} · WR defensa ${pct(k.mvp.defWr)}` : '', 'gold')}
+      ${kpiCard('⚔️', 'Mejor ataque', k.bestAtk, k.bestAtk ? `${pct(k.bestAtk.atkWr)} · ${k.bestAtk.ow}V ${k.bestAtk.od}E ${k.bestAtk.ol}D` : '')}
+      ${kpiCard('🛡️', 'Mejor defensa', k.bestDef, k.bestDef ? `${pct(k.bestDef.defWr)} · ${k.bestDef.dw}V ${k.bestDef.dd}E ${k.bestDef.dl}D` : '')}
+      ${kpiCard('🔥', 'Más victorias de ataque', k.mostWins, k.mostWins ? `${k.mostWins.ow} victorias de ${k.mostWins.atk} ataques` : '')}
+      ${kpiCard('🧱', 'Muro: más defensas sin perder', k.wall, k.wall ? `${k.wall.dw + k.wall.dd} (V+E) de ${k.wall.dw + k.wall.dd + k.wall.dl}` : '')}
+      ${kpiCard('📈', 'Jugador de la última semana', weekStar, weekStar ? `${pct(weekStar.atkWr)} · ${weekStar.ow}V ${weekStar.od}E ${weekStar.ol}D esa semana` : (k.weekStars.length === 0 ? 'Disponible desde el segundo registro de la temporada' : ''))}
+      ${kpiCard('⚠️', 'Por mejorar (el más malo)', worst, worst ? `${pct(worst.atkWr)} · ${worst.ow}V ${worst.od}E ${worst.ol}D · ${worst.undone} no hechos` : '', 'warn')}
+      <div class="kpi"><div class="kpi-t">✅ Asistencia perfecta</div><div class="kpi-v">${k.perfect.length}<span class="kpi-r">de ${c.players}</span></div>
+        <div class="kpi-s">${k.perfect.slice(0, 6).map(r => esc(r.name)).join(', ')}${k.perfect.length > 6 ? '…' : ''}</div></div>
+    </div>
+    <div class="grid3">
+      ${topList('Top 5 MVP', k.mvpList, r => r.mvp.toFixed(1) + ' pts')}
+      ${topList('Top 5 ataque', k.atkList, r => pct(r.atkWr))}
+      ${topList('Top 5 defensa', k.defList, r => pct(r.defWr))}
+    </div>
+    <p class="muted formula"><b>Cómo se calcula el MVP:</b> puntaje = 100 × (${Math.round(MVP_WEIGHTS.atk * 100)}% WR ataque + ${Math.round(MVP_WEIGHTS.part * 100)}% participación + ${Math.round(MVP_WEIGHTS.def * 100)}% WR defensa). Solo compiten jugadores activos con al menos ${Math.round(MIN_PARTICIPATION * 100)}% de participación. Mejor ataque: mayor WR de ataque con ese mismo mínimo. Mejor defensa: mayor WR de defensa con al menos ${MIN_DEFENSES} defensas recibidas. Los retirados no entran en los rankings.</p>`;
 }
 
 let weekSel = null;
@@ -478,7 +547,7 @@ function renderWeeks() {
   $('#week').onchange = e => { weekSel = e.target.value; renderWeeks(); };
   $('#csv').onclick = () => download(`gw-semana-${weekSel}.csv`, toCsv(rows));
   if ($('#del')) $('#del').onclick = async () => {
-    if (!confirm(`¿Borrar el registro del ${weekSel}?`)) return;
+    if (!confirm(t('¿Borrar el registro del {d}?', { d: weekSel }))) return;
     await state.store.deleteSnapshot(state.clan.id, weekSel); await reloadData(); weekSel = null; renderWeeks();
   };
   main().onchange = async e => {
@@ -558,7 +627,7 @@ async function renderClan() {
   $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
   main().querySelectorAll('select[data-uid]').forEach(s => s.onchange = () => state.store.setMemberRole(c.id, s.dataset.uid, s.value));
   main().querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
-    if (!confirm('¿Quitar a este miembro del clan?')) return;
+    if (!confirm(t('¿Quitar a este miembro del clan?'))) return;
     await state.store.removeMember(c.id, b.dataset.kick); renderClan();
   });
 }

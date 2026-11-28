@@ -25,3 +25,9 @@ Abre `index.html` desde un servidor estático (`python3 -m http.server`). Con `j
 - Cada persona solo ve su clan. La pantalla pública (`?public`) muestra los rankings que cada dueño decide publicar.
 - Semanas: cada registro guarda `weekNo` (semana de la temporada); la primera carga es línea base acumulada. Posibles = 9 × semanas activas de cada jugador; lo no usado es "undone" (derrota). Jugadores que desaparecen quedan como retirados.
 - Tests de reglas: `npm i firebase-tools @firebase/rules-unit-testing firebase` y `npx firebase emulators:exec --only firestore --project gwt-test "node test/rules.test.mjs"` (con `firestore.rules` y `firebase.json` en la carpeta de trabajo).
+
+## Interfaz
+- Inicio: pestaña **Temporada** (dashboard con MVP, mejor ataque/defensa, tops). **Cargar capturas** es la última pestaña; el motor OCR (Tesseract.js y sus modelos) se descarga solo al pulsar *Leer capturas*.
+- Idioma español/inglés (selector arriba a la derecha, se recuerda en el navegador). La app está escrita en español; el inglés se aplica traduciendo el DOM con `js/i18n-en.js`.
+- MVP = 100 × (55% WR ataque + 25% participación + 20% WR defensa), mínimo 50% de participación.
+- Pruebas de interfaz: `test/ui-harness.mjs` y `test/ui-smoke.mjs` (jsdom; copiar `js/` a `test/.tmp-js/` con `firebase-config.js` en `null`).

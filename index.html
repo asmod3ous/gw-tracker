@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GW Tracker · Epic Seven Guild War</title>
   <link rel="stylesheet" href="style.css">
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -15,16 +14,17 @@
     <span id="mode" class="muted"></span>
     <a href="?public" class="muted">Pantalla pública</a>
     <span class="spacer"></span>
+    <select id="lang" title="Idioma / Language"><option value="es">Español</option><option value="en">English</option></select>
     <span id="user" class="muted"></span>
     <button id="btnAuth" hidden></button>
   </header>
   <nav id="tabs" hidden>
-    <button data-tab="upload" class="active">Cargar capturas</button>
-    <button data-tab="season">Temporada</button>
+    <button data-tab="season" class="active">Temporada</button>
     <button data-tab="weeks">Semanas</button>
     <button data-tab="players">Jugadores</button>
     <button data-tab="clan">Clan</button>
     <button data-tab="admin" hidden>Admin</button>
+    <button data-tab="upload">Cargar capturas</button>
   </nav>
   <main id="main"><p class="muted">Cargando…</p></main>
   <details id="diag" class="muted" hidden></details>
