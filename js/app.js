@@ -223,7 +223,7 @@ function renderUpload() {
   $('#go').onclick = async () => {
     $('#go').disabled = true;
     const { readScreenshot } = await import('./ocr.js');
-    const lists = [], warnings = [];
+    const lists = [], warnings = [], diags = [];
     for (let i = 0; i < files.length; i++) {
       const el = $('#f' + i);
       const st = m => { $('#status').textContent = `Imagen ${i + 1}/${files.length}: ${m}`; };
@@ -231,17 +231,32 @@ function renderUpload() {
         el.textContent += ' · leyendo…';
         const r = await readScreenshot(files[i], st);
         el.textContent = `${files[i].name || 'pegada'} · ${r.rows.length} jugadores`;
-        lists.push(r.rows);
+        lists.push(r.rows); diags.push(r.diag);
         r.warnings.forEach(w => warnings.push(`${files[i].name}: ${w}`));
       } catch (err) {
         console.error(err);
+        diags.push({ file: files[i].name || '', error: String(err?.message || err) });
         el.innerHTML += ` <span class="err-msg">error: ${esc(err.message)}</span>`;
       }
     }
     $('#status').textContent = '';
+    if (!lists.length) { // todas fallaron: se quedan los mensajes de error y el botón de diagnóstico
+      $('#status').innerHTML = `<span class="err-msg">${t('No se pudo leer ninguna imagen.')}</span> <button id="diagBtn">${t('Copiar diagnóstico del OCR')}</button>`;
+      $('#diagBtn').onclick = () => copyDiag(diags);
+      $('#go').disabled = false; return;
+    }
     buildReview(lists, warnings);
+    state.review.diags = diags;
     renderReview();
   };
+}
+
+/** Copia al portapapeles un diagnóstico del OCR (tamaños, escala, texto leído por celda; sin datos personales). */
+async function copyDiag(diags) {
+  const { browserInfo } = await import('./ocr.js');
+  const text = JSON.stringify({ app: 'gw-tracker', when: new Date().toISOString(), browser: browserInfo(), images: diags }, null, 1);
+  try { await navigator.clipboard.writeText(text); alert(t('Diagnóstico copiado. Pégalo en el chat para que lo revisemos.')); }
+  catch { prompt(t('Copia este diagnóstico:'), text); }
 }
 
 function buildReview(lists, warnings) {
@@ -358,6 +373,7 @@ function renderReview() {
   main().innerHTML = `<div class="card">
     <h2>Revisar antes de guardar</h2>
     ${R.warnings.map(w => `<p class="err-msg">${esc(w)}</p>`).join('')}
+    ${R.items.some(i => KEYS.some(k => i[k] == null)) ? `<p class="err-msg">${t('Algunas filas no se leyeron bien. Compara con la miniatura de cada fila y escribe los números que falten.')} <button id="diagBtn">${t('Copiar diagnóstico del OCR')}</button></p>` : ''}
     ${R.newSeason ? `<p class="badge warn">La mayoría de los números bajaron: parece una temporada nueva.</p>` : ''}
     <div class="row">
       <label class="f">Fecha (sábado)<input type="date" id="rDate" value="${esc(R.date)}"></label>
@@ -392,6 +408,7 @@ function renderReview() {
     const d = e.target.closest('[data-del]');
     if (d) { R.items.splice(+d.dataset.del, 1); renderReview(); }
   };
+  if ($('#diagBtn')) $('#diagBtn').onclick = () => copyDiag(R.diags || []);
   $('#cancel').onclick = () => { state.review = null; main().onchange = main().onclick = null; renderUpload(); };
   $('#save').onclick = saveReview;
 }

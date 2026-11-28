@@ -1,7 +1,7 @@
 // OCR en el navegador con Tesseract.js (cargado como <script> global `Tesseract`).
 // Pasada 1: imagen completa para ubicar columnas y filas.
 // Pasada 2: recorte de cada celda (nombre, ataque, defensa) a escala uniforme.
-import { parseScreenshot, refineRow } from './parser.js';
+import { readCore } from './ocr-core.js';
 
 let workerPromise = null;
 let scriptPromise = null;
@@ -16,22 +16,33 @@ function loadTesseract() {
   });
   return scriptPromise;
 }
-function getWorker(onLog) {
+let statusCb = null;
+const STATUS = { 'loading tesseract core': 'Descargando el motor de OCR…', 'initializing tesseract': 'Iniciando el motor de OCR…',
+  'loading language traineddata': 'Descargando modelos de idioma…', 'initializing api': 'Preparando el OCR…' };
+function getWorker() {
   if (!workerPromise) {
+    statusCb?.('Descargando el motor de OCR…');
     workerPromise = loadTesseract().then(() => Tesseract.createWorker(['eng', 'kor'], 1, {
-      logger: m => onLog?.(m),
-    })).catch(e => { workerPromise = null; throw e; });
+      logger: m => { const s = STATUS[m.status]; if (s) statusCb?.(s + (m.status.startsWith('loading') && m.progress ? ` ${Math.round(m.progress * 100)}%` : '')); },
+      errorHandler: e => console.error('tesseract', e),
+    })).catch(e => { workerPromise = null; throw new Error('No se pudo iniciar el OCR (descarga de Tesseract o de los modelos de idioma): ' + (e?.message || e)); });
   }
   return workerPromise;
 }
 
 async function loadImage(file) {
-  const bmp = await createImageBitmap(file);
-  return bmp;
+  try { return await createImageBitmap(file); }
+  catch (e) {
+    throw new Error('No pude abrir la imagen (formato no compatible, por ejemplo HEIC). Usa una captura PNG o JPG.');
+  }
 }
 
-/** Dibuja una región escalada en escala de grises, invertida y con contraste estirado. */
-function prepare(img, sx, sy, sw, sh, scale) {
+/**
+ * Dibuja una región escalada para el OCR (texto claro sobre fondo oscuro -> negro sobre blanco).
+ * Modos: 'default' (escala de grises + contraste, leyendo píxeles), 'filter' (filtro del canvas, sin leer píxeles:
+ * útil en navegadores que alteran la lectura de píxeles por privacidad) y 'raw' (sin tratar).
+ */
+function prepare(img, sx, sy, sw, sh, scale, mode = 'default') {
   sx = Math.max(0, Math.round(sx)); sy = Math.max(0, Math.round(sy));
   sw = Math.max(1, Math.min(img.width - sx, Math.round(sw)));
   sh = Math.max(1, Math.min(img.height - sy, Math.round(sh)));
@@ -40,60 +51,54 @@ function prepare(img, sx, sy, sw, sh, scale) {
   c.height = Math.max(1, Math.round(sh * scale));
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
+  if (mode === 'filter' && 'filter' in ctx) ctx.filter = 'grayscale(1) invert(1) contrast(1.8)';
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  const d = ctx.getImageData(0, 0, c.width, c.height);
-  const px = d.data;
-  let min = 255, max = 0;
-  const g = new Uint8ClampedArray(px.length / 4);
-  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
-    const v = 255 - (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
-    g[j] = v; if (v < min) min = v; if (v > max) max = v;
+  if (mode === 'default') {
+    const d = ctx.getImageData(0, 0, c.width, c.height);
+    const px = d.data;
+    let min = 255, max = 0;
+    const g = new Uint8ClampedArray(px.length / 4);
+    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+      const v = 255 - (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
+      g[j] = v; if (v < min) min = v; if (v > max) max = v;
+    }
+    const k = max > min ? 255 / (max - min) : 1;
+    for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+      const v = (g[j] - min) * k;
+      px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
+    }
+    ctx.putImageData(d, 0, 0);
   }
-  const k = max > min ? 255 / (max - min) : 1;
-  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
-    const v = (g[j] - min) * k;
-    px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
-  }
-  ctx.putImageData(d, 0, 0);
-  return c;
+  return { input: c, width: c.width, height: c.height };
+}
+
+/** Datos del navegador útiles para diagnosticar (sin nada personal). */
+export function browserInfo() {
+  return {
+    userAgent: navigator.userAgent, language: navigator.language, hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory, worker: typeof Worker !== 'undefined', offscreenCanvas: typeof OffscreenCanvas !== 'undefined',
+    wasm: typeof WebAssembly !== 'undefined', crossOriginIsolated: self.crossOriginIsolated, devicePixelRatio: window.devicePixelRatio,
+  };
 }
 
 /**
- * Procesa una captura y devuelve filas {name, rank, off:{w,d,l}, def:{w,d,l}, issues, thumb}.
+ * Procesa una captura y devuelve filas {name, rank, off:{w,d,l}, def:{w,d,l}, issues, thumb} y un diagnóstico.
  * @param {File} file
  * @param {(msg:string)=>void} onStatus
  */
 export async function readScreenshot(file, onStatus = () => {}) {
-  const worker = await getWorker();
+  statusCb = onStatus;
   const img = await loadImage(file);
-  const S = Math.max(2, 3500 / img.width);
-
-  onStatus('Leyendo diseño…');
-  await worker.setParameters({ tessedit_pageseg_mode: '11' });
-  const full = prepare(img, 0, 0, img.width, img.height, S);
-  const { data } = await worker.recognize(full, {}, { blocks: true });
-  const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines));
-  const { rows, warnings } = parseScreenshot(lines, full.width, full.height);
-
-  const out = [];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    onStatus(`Fila ${i + 1}/${rows.length}…`);
-    const k = (48 / row.textHeight) * S; // escala para que el texto mida ~48px
-    const crop = reg => prepare(img, reg.x / S, reg.y / S, reg.w / S, reg.h / S, k);
-    await worker.setParameters({ tessedit_pageseg_mode: '7' });
-    const n = (await worker.recognize(crop(row.regions.name))).data;
-    await worker.setParameters({ tessedit_pageseg_mode: '6' });
-    const o = (await worker.recognize(crop(row.regions.off))).data.text;
-    const d = (await worker.recognize(crop(row.regions.def))).data.text;
-    const r = refineRow(row, { nameText: n.text, nameConf: n.confidence, offText: o, defText: d });
-    r.thumb = thumbnail(img, row.regions, S);
-    r.source = file.name;
-    delete r.regions;
-    out.push(r);
-  }
-  if (!rows.length) warnings.push('No encontré jugadores en esta imagen.');
-  return { rows: out, warnings };
+  const worker = await getWorker();
+  const env = {
+    width: img.width, height: img.height,
+    prepare: (sx, sy, sw, sh, scale, mode) => prepare(img, sx, sy, sw, sh, scale, mode),
+    thumb: (regions, S) => thumbnail(img, regions, S),
+  };
+  const res = await readCore(env, worker, onStatus, ['default', 'filter', 'raw']);
+  res.rows.forEach(r => { r.source = file.name; });
+  res.diag = { ...res.diag, file: file.name || '', type: file.type, bytes: file.size };
+  return res;
 }
 
 /** Recorte pequeño de la fila completa, para comparar visualmente en la revisión. */
@@ -102,7 +107,7 @@ function thumbnail(img, regions, S) {
   const w = (regions.def.x + regions.def.w) / S - x, h = regions.off.h / S;
   const scale = Math.min(1, 360 / w);
   const c = document.createElement('canvas');
-  c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
   c.getContext('2d').drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.7);
 }

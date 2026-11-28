@@ -2,8 +2,6 @@
 // "Logs of all the wars you participated in this season" en filas de jugador.
 // Se usa igual en el navegador y en Node (tests).
 
-const STAT_RE = /(wins?|w[il1]ns|draw|drav|dravv|loss|lose|losses)/i;
-
 /** Normaliza confusiones típicas del OCR en números (O->0, l/I/|->1, etc). */
 export function toInt(s) {
   if (s == null) return null;
@@ -11,31 +9,62 @@ export function toInt(s) {
   return t === '' ? null : parseInt(t, 10);
 }
 
+const KIND_RES = [ // palabras de cada estadística en varios idiomas del cliente del juego
+  ['w', /^(w[il1]ns?|victor|vitor|vit[oó]r|gagn|sieg|승)/i],
+  ['d', /^(dra[wv]|empat|[eé]gal|unentschieden|remis|무)/i],
+  ['l', /^(loss|lose|derrot|perd|d[eé]fait|niederl|패)/i],
+];
+const NUMWORD_RE = /([0-9OoIl|]{1,3})\s*([A-Za-zÀ-ÿ가-힣][A-Za-zÀ-ÿ가-힣()]{1,})/;
+
 /**
- * Extrae el número que precede a la palabra clave de una línea de estadística.
- * Ej: "W 17 Wins" -> 17, "© 1Draw(s)" -> 1, "3 1 Losses" -> 1 (el "3" es el ícono).
+ * Lee una línea de estadística: devuelve el número y, si se reconoce la palabra (en cualquier idioma), su tipo.
+ * Ej: "W 17 Wins" -> {value:17, kind:'w'}, "© 1Draw(s)" -> 1/d, "3 1 Losses" -> 1/l (el "3" es el ícono),
+ * "5 Empate(s)" -> 5/d, y con una palabra desconocida -> kind null (se asigna por orden).
  */
-export function parseStatLine(text) {
-  const m = text.match(/([0-9OoIl|]{1,3})\s*(wins?|w[il1]ns|dra[wv]+|draw\(s\)|loss\w*|lose\w*)/i);
+export function parseNumWord(text) {
+  const m = (text || '').match(NUMWORD_RE);
   if (!m) return null;
-  const kw = m[2].toLowerCase();
-  const kind = kw.startsWith('w') ? 'w' : kw.startsWith('d') ? 'd' : 'l';
-  // Si el token numérico viene pegado a basura de ícono (ej "31"), no podemos saberlo;
-  // lo marca la pantalla de revisión. Tomamos el token tal cual.
+  const kind = (KIND_RES.find(([, re]) => re.test(m[2])) || [null])[0];
   return { kind, value: toInt(m[1]) };
+}
+export function parseStatLine(text) {
+  const s = parseNumWord(text);
+  return s && s.kind ? s : null;
 }
 
 const RANK_RE = /S\s*[.,]?\s*R\s*a\s*n\s*k\s*[.,:]?\s*([0-9OoIl|]{1,2})/i;
+const HDR_OFF = /^\W*(offen[sc]e|ataques?|ofens\w*|attaque|angriff|공격|攻撃)\W*$/i;
+const HDR_DEF = /^\W*(defen[sc]e|defesa|d[eé]fense|verteidigung|방어|防御)\W*$/i;
+const HDR_PAR = /(participants?|participantes?|participants|teilnehmer|참가)/i;
 
 function box(x, y, w, h) { return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }; }
 function cx(b) { return (b.x0 + b.x1) / 2; }
 function cy(b) { return (b.y0 + b.y1) / 2; }
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+
+/** Deduce las columnas a partir del diseño cuando la captura no trae los encabezados (p. ej. solo la lista recortada). */
+function inferColumns(L, width) {
+  const ranks = L.filter(l => RANK_RE.test(l.text));
+  if (!ranks.length) return null;
+  const h = median(ranks.map(r => r.bbox.y1 - r.bbox.y0));
+  const rankX1 = median(ranks.map(r => r.bbox.x1));
+  const stat = L.filter(l => !RANK_RE.test(l.text) && l.bbox.x0 > rankX1 + h * 0.5 && NUMWORD_RE.test(l.text));
+  let splitNameStats = rankX1 + h * 3, splitOD = splitNameStats + (width - splitNameStats) / 2, ok = false;
+  if (stat.length >= 2) {
+    splitNameStats = Math.min(...stat.map(l => l.bbox.x0)) - h * 0.8;
+    const xs = stat.map(cx).sort((a, b) => a - b);
+    let bestGap = 0, at = null;
+    for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > bestGap) { bestGap = xs[i] - xs[i - 1]; at = (xs[i] + xs[i - 1]) / 2; }
+    if (at != null && bestGap > h * 2.5) { splitOD = at; ok = true; }
+  }
+  return { splitNameStats: Math.max(splitNameStats, rankX1 + h * 0.5), splitOD, ok };
+}
 
 /**
  * @param {{text:string,bbox:{x0,y0,x1,y1},confidence?:number}[]} lines
  * @param {number} width  ancho de la imagen (en las mismas unidades que bbox)
  * @param {number} height alto de la imagen
- * @returns {{rows: Row[], warnings: string[]}}
+ * @returns {{rows: Row[], warnings: string[], info: object}}
  */
 export function parseScreenshot(lines, width, height) {
   const warnings = [];
@@ -43,21 +72,23 @@ export function parseScreenshot(lines, width, height) {
     .map(l => ({ ...l, text: (l.text || '').trim() }))
     .filter(l => l.text.length);
 
-  // 1. Columnas a partir de los encabezados.
+  // 1. Columnas: por los encabezados (Offense/Defense y equivalentes) o, si no están, deducidas del diseño.
   const find = re => L.find(l => re.test(l.text));
-  const hOff = find(/^\W*offen[sc]e\W*$/i);
-  const hDef = find(/^\W*defen[sc]e\W*$/i);
-  const hPar = find(/participants?/i);
-  let splitOD, splitNameStats, headerBottom;
+  const hOff = find(HDR_OFF);
+  const hDef = find(HDR_DEF);
+  const hPar = find(HDR_PAR);
+  let splitOD, splitNameStats, headerBottom = -Infinity, columns = 'encabezados';
   if (hOff && hDef) {
     splitOD = (cx(hOff.bbox) + cx(hDef.bbox)) / 2;
     splitNameStats = hOff.bbox.x0 - (hDef.bbox.x0 - hOff.bbox.x0) * 0.25;
     headerBottom = Math.max(hOff.bbox.y1, hDef.bbox.y1);
   } else {
-    warnings.push('No encontré los encabezados Offense/Defense; uso posiciones aproximadas.');
-    splitOD = width * 0.66;
-    splitNameStats = width * 0.45;
-    headerBottom = height * 0.25;
+    const inf = inferColumns(L, width);
+    if (inf) { ({ splitNameStats, splitOD } = inf); columns = inf.ok ? 'deducidas' : 'aproximadas'; }
+    else { splitOD = width * 0.66; splitNameStats = width * 0.45; columns = 'fijas'; }
+    if (columns === 'fijas') warnings.push('No encontré los encabezados ni pude deducir las columnas; las posiciones son aproximadas. Revisa los números.');
+    // solo se descarta lo que esté por encima de un encabezado realmente detectado
+    for (const h of [hOff, hDef].filter(Boolean)) headerBottom = Math.max(headerBottom, h.bbox.y1);
   }
   if (hPar) headerBottom = Math.max(headerBottom, hPar.bbox.y1);
 
@@ -97,36 +128,56 @@ export function parseScreenshot(lines, width, height) {
   if (anchors.length > 1) {
     const d = anchors.slice(1).map((a, i) => a.center - anchors[i].center).sort((a, b) => a - b);
     spacing = d[Math.floor(d.length / 2)];
-  }
+  } else if (anchors.length === 1) spacing = anchors[0].textHeight * 6.5;
 
   // 3. Líneas de estadísticas -> fila más cercana por Y, columna por X.
+  //    Se lee por palabra clave (en varios idiomas); si la palabra no se reconoce, por orden: Victorias, Empates, Derrotas.
   const rows = anchors.map(a => ({
     name: a.name, rank: a.rank, nameConf: a.nameConf, regions: a.regions, textHeight: a.textHeight,
     off: { w: null, d: null, l: null }, def: { w: null, d: null, l: null },
-    _dist: { off: {}, def: {} }, issues: [],
+    _dist: { off: {}, def: {} }, _cands: { off: [], def: [] }, issues: [],
   }));
   for (const l of body) {
     if (cx(l.bbox) < splitNameStats) continue;
-    const s = parseStatLine(l.text);
-    if (!s) continue;
+    const s = parseNumWord(l.text);
+    if (!s || s.value == null) continue;
     const y = cy(l.bbox);
     let best = -1, bestD = Infinity;
     anchors.forEach((a, i) => { const d = Math.abs(a.center - y); if (d < bestD) { bestD = d; best = i; } });
     if (best < 0 || bestD > spacing * 0.5) continue; // fila cortada sin nombre visible
     const side = cx(l.bbox) < splitOD ? 'off' : 'def';
     const row = rows[best];
+    row._cands[side].push({ y, value: s.value });
+    if (!s.kind) continue;
     const prev = row._dist[side][s.kind];
     if (prev == null || bestD < prev) { row[side][s.kind] = s.value; row._dist[side][s.kind] = bestD; }
   }
+  for (const r of rows) {
+    for (const side of ['off', 'def']) {
+      const c = r._cands[side].sort((a, b) => a.y - b.y);
+      if (c.length === 3) ['w', 'd', 'l'].forEach((k, i) => { if (r[side][k] == null) r[side][k] = c[i].value; });
+    }
+    delete r._dist; delete r._cands; r.issues = basicIssues(r);
+  }
+  const info = { columns, headers: !!(hOff && hDef), rankLines: rankLines.length, lines: L.length, splitOD: Math.round(splitOD), splitNameStats: Math.round(splitNameStats), textHeight: Math.round(median(anchors.map(a => a.textHeight))) };
+  return { rows, warnings, info };
+}
 
-  for (const r of rows) { delete r._dist; r.issues = basicIssues(r); }
-  return { rows, warnings };
+/** Escala que lleva el texto detectado a ~46 px de alto (el rango óptimo del OCR); null si ya está bien. */
+export function correctedScale(info, S, target = 46) {
+  const h = info?.textHeight;
+  if (!h) return null;
+  const f = target / h;
+  return f > 0.75 && f < 1.35 ? null : S * f;
 }
 
 export function basicIssues(r) {
   const issues = [];
+  const missing = [];
   for (const side of ['off', 'def']) for (const k of ['w', 'd', 'l'])
-    if (r[side][k] == null) issues.push(`Falta ${side === 'off' ? 'ataque' : 'defensa'} ${k.toUpperCase()}`);
+    if (r[side][k] == null) missing.push(`${side === 'off' ? 'ataque' : 'defensa'} ${k.toUpperCase()}`);
+  if (missing.length === 6) issues.push('No se pudieron leer los números: escríbelos mirando la miniatura');
+  else if (missing.length) issues.push('Faltan por leer: ' + missing.join(', '));
   if (!r.name) issues.push('Nombre no leído');
   if (r.rank == null) issues.push('Rango no leído');
   return issues;
@@ -178,9 +229,16 @@ export function normalizeName(s) {
 /** Lee el texto de una celda (varias líneas) y devuelve {w,d,l}. */
 export function parseStatCell(text) {
   const out = { w: null, d: null, l: null };
-  for (const line of text.split(/\n+/)) {
+  const lines = (text || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+  for (const line of lines) {
     const s = parseStatLine(line);
     if (s && out[s.kind] == null) out[s.kind] = s.value;
+  }
+  // Respaldo: si el OCR no reconoció las palabras (Wins/Draw/Losses) pero hay 3 líneas con número,
+  // el orden en el juego es siempre Victorias, Empates, Derrotas (de arriba abajo).
+  if (Object.values(out).some(v => v == null)) {
+    const nums = lines.map(l => { const m = l.match(/([0-9OoIl|]{1,3})\s*[A-Za-z(][^0-9]*$/); return m ? toInt(m[1]) : null; }).filter(v => v != null);
+    if (nums.length === 3) ['w', 'd', 'l'].forEach((k, i) => { if (out[k] == null) out[k] = nums[i]; });
   }
   return out;
 }
@@ -205,5 +263,6 @@ export function refineRow(row, { nameText, nameConf, offText, defText }) {
   }
   r.issues = basicIssues(r);
   if (conflicts.length) r.issues.push('OCR dudoso: ' + conflicts.join(', '));
+  r.debug = { name: (nameText || '').trim(), off: (offText || '').trim(), def: (defText || '').trim() }; // texto crudo, para diagnóstico
   return r;
 }
