@@ -1,7 +1,7 @@
 import { createStore } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity } from './match.js';
-import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks } from './stats.js';
+import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone } from './stats.js';
 
 // ---------- utilidades de UI ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -249,7 +249,14 @@ function prevSnapForReview() {
   return previousSnapshot(state.snapshots, { date: R.date, season: R.season });
 }
 /** Semanas activas de una fila: la que puso el usuario, o las del intervalo desde el snapshot anterior. */
-function itemWeeks(it, prev) { return it.weeks ?? autoWeeks(it, prev).weeks; }
+function itemWeeks(it, prev) { return autoWeeks(it, prev).weeks; }
+/** No hechos automáticos de una fila de la revisión: fichas del periodo menos ataques hechos en el periodo. */
+function autoUndone(it, prev) {
+  const p = prev?.entries?.[it.playerId];
+  const delta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
+  return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - delta);
+}
+const itemUndone = (it, prev) => it.undone ?? autoUndone(it, prev);
 /** Semanas automáticas: intervalo completo para quien ya estaba; estimación por ataques para quien entra (o en la línea base). */
 function autoWeeks(it, prev) {
   const interval = defaultWeeks(state.review.weekNo, prev);
@@ -271,11 +278,11 @@ function reviewIssues(it, prev) {
   const atkDelta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
   const poss = itemWeeks(it, prev) * state.review.perWeek;
   const aw = autoWeeks(it, prev);
-  if (aw.suspect && it.weeks == null) iss.push(['warn', `Posible nuevo: pocos ataques, cuenta ${aw.weeks} sem. (edita "Sem." si no es así)`]);
+  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: pocos ataques, se calculan ${autoUndone(it, prev)} no hechos (ajusta "No hechos" si no es así)`]);
   else if (prev && !p) iss.push(['warn', `Entra en esta carga: cuenta ${itemWeeks(it, prev)} sem.`]);
   if (!it.playerId && /[0OIl|1]/.test(it.name)) iss.push(['warn', 'Revisa el nombre: el OCR confunde 0/O y 1/l/I']);
   if (atkDelta > poss) iss.push(['bad', `Más ataques (${atkDelta}) que fichas (${poss}): revisa la semana`]);
-  else if (poss - atkDelta > 0) iss.push(['ok', `${poss - atkDelta} sin hacer (cuentan como derrota)`]);
+  else if (itemUndone(it, prev) > 0) iss.push(['ok', `${itemUndone(it, prev)} no hechos (cuentan como derrota)`]);
   if (it.seen > 1) iss.push(['ok', `En ${it.seen} capturas`]);
   return iss;
 }
@@ -299,7 +306,7 @@ function renderReview() {
       <td class="l"><input class="name" data-i="${i}" data-k="name" value="${esc(it.name)}"><span class="prev">OCR: ${esc(it.ocrName)}</span></td>
       <td class="l"><select data-i="${i}" data-k="playerId">${opts(it.playerId)}</select></td>
       <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
-      <td><input type="number" min="0" max="60" data-i="${i}" data-k="weeks" value="${it.weeks ?? ''}" placeholder="${autoWeeks(it, prev).weeks}" style="width:50px;${autoWeeks(it, prev).suspect && it.weeks == null ? 'border-color:#d29922' : ''}" title="Semanas activas. Vacío = automático (${autoWeeks(it, prev).weeks})"></td>
+      <td><input type="number" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" style="width:50px;${autoWeeks(it, prev).suspect && it.undone == null ? 'border-color:#d29922' : ''}" title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></td>
       ${KEYS.map(num).join('')}
       <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</td>
       <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
@@ -320,7 +327,7 @@ function renderReview() {
     ${missing.length ? `<p class="badge warn">No aparecen en estas capturas y se marcarán como retirados: ${missing.map(esc).join(', ')}</p>` : ''}
   </div>
   <div class="card tablewrap"><table>
-    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th><th>Sem.</th>
+    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th><th>No hechos</th>
       <th colspan="3" class="grp">Ataque W / D / L</th><th colspan="3" class="grp">Defensa W / D / L</th><th class="l">Revisar</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table></div>
   <div class="row"><button class="primary" id="save">Guardar ${R.items.length} jugadores</button><button id="cancel">Descartar</button><span id="saveMsg"></span></div>`;
@@ -334,7 +341,6 @@ function renderReview() {
     const it = R.items[+t.dataset.i], k = t.dataset.k;
     if (k === 'name') it.name = t.value.trim();
     else if (k === 'playerId') { it.playerId = t.value; it.exact = true; if (t.value) it.name = playerMap()[t.value].name; }
-    else if (k === 'weeks') it.weeks = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
     else it[k] = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
     renderReview();
   };
@@ -371,7 +377,7 @@ async function saveReview() {
         if (extra.length || it.name !== p.name)
           await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
       }
-      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
+      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
     }
     const snap = { date: R.date, season: R.season, weekNo: R.weekNo, possibleAttacks: R.perWeek * (R.weekNo - (prev?.weekNo ?? 0)), entries };
     await state.store.saveSnapshot(cid, snap);
@@ -402,8 +408,8 @@ function statsTable(rows, { flags = false, editWeeks = false } = {}) {
     <thead><tr><th></th><th></th><th></th><th colspan="4" class="grp">Ataques</th><th colspan="3" class="grp">Defensas</th><th colspan="4"></th>${flags ? '<th></th>' : ''}</tr>
     <tr>${cols.map(([k, t, c]) => `<th class="${c || ''}" data-sort="${k}">${t}${sortBy.key === k ? (sortBy.dir < 0 ? ' ▼' : ' ▲') : ''}</th>`).join('')}${flags ? '<th></th>' : ''}</tr></thead>
     <tbody>${s.map(r => `<tr class="${r === worst ? 'worst' : ''}">
-      <td class="l">${esc(r.name)}${r.retired ? ' <span class="badge bad">Retirado</span>' : ''}${r.joined ? ` <span class="badge warn" title="Entró el ${esc(r.joined)}">Nuevo</span>` : ''}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td><td>${editWeeks ? `<input type="number" min="0" max="60" data-wpid="${esc(r.pid)}" value="${r.weeks ?? ''}" style="width:48px">` : (r.weeks ?? '')}</td>
-      <td>${r.ow}</td><td>${r.od}</td><td>${r.ol}</td><td>${r.undone}</td><td>${r.dw}</td><td>${r.dd}</td><td>${r.dl}</td>
+      <td class="l">${esc(r.name)}${r.retired ? ' <span class="badge bad">Retirado</span>' : ''}${r.joined ? ` <span class="badge warn" title="Entró el ${esc(r.joined)}">Nuevo</span>` : ''}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td><td>${r.weeks ?? ''}</td>
+      <td>${r.ow}</td><td>${r.od}</td><td>${r.ol}</td><td>${editWeeks ? `<input type="number" min="0" max="99" data-upid="${esc(r.pid)}" value="${r.undone}" style="width:48px" title="No hechos (editable)">` : r.undone}</td><td>${r.dw}</td><td>${r.dd}</td><td>${r.dl}</td>
       <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.atk}</td>
       <td style="${heat(r.participation)}">${pct(r.participation)}</td>
       ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : 'warn'}">${f === 'baja' ? 'Número bajó' : 'Nuevo'}</span>`).join('')}</td>` : ''}
@@ -459,7 +465,7 @@ function renderWeeks() {
       <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}` : `Línea base: acumulado de las semanas 1 a ${snap.weekNo ?? '?'} (no es una semana suelta)`}</span>
       <span class="spacer"></span><button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
     ${worstCard(rows, 'El más malo de la semana')}
-    <div class="card">${canEdit() ? '<p class="muted">Puedes corregir las <b>Sem.</b> (semanas activas) de cada jugador en este registro; se guarda al instante y recalcula winrate y no hechos.</p>' : ''}${statsTable(rows, { flags: true, editWeeks: canEdit() })}</div>`;
+    <div class="card">${canEdit() ? '<p class="muted">Puedes corregir los <b>No hechos</b> de cada jugador en este registro (por ejemplo, jugadores que entraron a mitad de temporada); se guarda al instante y recalcula winrate y participación.</p>' : ''}${statsTable(rows, { flags: true, editWeeks: canEdit() })}</div>`;
   $('#week').onchange = e => { weekSel = e.target.value; renderWeeks(); };
   $('#csv').onclick = () => download(`gw-semana-${weekSel}.csv`, toCsv(rows));
   if ($('#del')) $('#del').onclick = async () => {
@@ -467,9 +473,9 @@ function renderWeeks() {
     await state.store.deleteSnapshot(state.clan.id, weekSel); await reloadData(); weekSel = null; renderWeeks();
   };
   main().onchange = async e => {
-    const pid = e.target.dataset?.wpid; if (!pid) return;
-    const w = Math.max(0, parseInt(e.target.value, 10) || 0);
-    const entries = { ...snap.entries, [pid]: { ...snap.entries[pid], weeks: w } };
+    const pid = e.target.dataset?.upid; if (!pid) return;
+    const u = Math.max(0, parseInt(e.target.value, 10) || 0);
+    const entries = { ...snap.entries, [pid]: { ...snap.entries[pid], undone: u } };
     const upd = { date: snap.date, season: snap.season, weekNo: snap.weekNo ?? 1, possibleAttacks: snap.possibleAttacks, entries };
     await state.store.saveSnapshot(state.clan.id, upd);
     await reloadData(); renderWeeks();

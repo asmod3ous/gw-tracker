@@ -79,23 +79,42 @@ export function computeRow(v, possible) {
   };
 }
 
+const atkOf = e => (e?.ow ?? 0) + (e?.od ?? 0) + (e?.ol ?? 0);
+
+/**
+ * "No hechos" de un jugador en un snapshot: el valor guardado (editable a mano) o, si no hay,
+ * fichas del periodo (9 x semanas activas) menos los ataques hechos en ese periodo.
+ */
+export function entryUndone(pid, snap, prev, perWeek = PER_WEEK) {
+  const e = snap.entries?.[pid];
+  if (e?.undone != null) return Math.max(0, e.undone);
+  const delta = atkOf(e) - atkOf(prev?.entries?.[pid]);
+  return Math.max(0, perWeek * entryWeeks(e, snap, perWeek) - delta);
+}
+
 /**
  * Tabla acumulada de la temporada. Incluye retirados (los que estuvieron y ya no están en el último snapshot).
- * Posibles = fichas por semana x semanas activas de cada jugador, para no castigar a los que entraron tarde.
+ * Posibles = ataques hechos + "no hechos" acumulados de cada periodo, así los jugadores nuevos no salen castigados.
  */
 export function seasonTable(snaps, season, players, perWeek = PER_WEEK) {
   const s = sortSnapshots(snaps).filter(x => x.season === season);
   if (!s.length) return [];
   const last = s[s.length - 1];
   const acc = {};
-  for (const snap of s) for (const [pid, e] of Object.entries(snap.entries || {})) {
-    const a = acc[pid] || (acc[pid] = { weeks: 0, first: snap.date });
-    a.weeks += entryWeeks(e, snap, perWeek); a.entry = e; a.lastDate = snap.date;
-  }
-  return Object.entries(acc).map(([pid, a]) => ({
-    ...computeRow({ pid, name: players?.[pid]?.name || a.entry.name, rank: a.entry.rank, ...pick(a.entry), weeks: a.weeks,
-      retired: !last.entries?.[pid], joined: a.first !== s[0].date ? a.first : null, lastDate: a.lastDate }, a.weeks * perWeek),
-  }));
+  s.forEach((snap, idx) => {
+    const prev = idx ? s[idx - 1] : null;
+    for (const [pid, e] of Object.entries(snap.entries || {})) {
+      const a = acc[pid] || (acc[pid] = { weeks: 0, undone: 0, first: snap.date });
+      a.weeks += entryWeeks(e, snap, perWeek);
+      a.undone += entryUndone(pid, snap, prev, perWeek);
+      a.entry = e; a.lastDate = snap.date;
+    }
+  });
+  return Object.entries(acc).map(([pid, a]) => {
+    const v = { pid, name: players?.[pid]?.name || a.entry.name, rank: a.entry.rank, ...pick(a.entry), weeks: a.weeks,
+      retired: !last.entries?.[pid], joined: a.first !== s[0].date ? a.first : null, lastDate: a.lastDate };
+    return computeRow(v, atkOf(v) + a.undone);
+  });
 }
 
 /** Tabla de la semana de un snapshot (diferencial vs el anterior de la misma temporada). */
@@ -104,7 +123,8 @@ export function weekTable(snaps, snap, players, perWeek = PER_WEEK) {
   const d = diffSnapshot(snap, prev);
   return Object.entries(d).map(([pid, v]) => {
     const weeks = entryWeeks(snap.entries[pid], snap, perWeek);
-    return { ...computeRow({ pid, ...v, name: players?.[pid]?.name || v.name, weeks }, weeks * perWeek), flags: v.flags };
+    const undone = entryUndone(pid, snap, prev, perWeek);
+    return { ...computeRow({ pid, ...v, name: players?.[pid]?.name || v.name, weeks }, atkOf(v) + undone), flags: v.flags };
   });
 }
 
