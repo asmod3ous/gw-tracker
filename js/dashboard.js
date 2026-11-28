@@ -54,6 +54,6 @@ export function computeKpis(rows, weekRows = null) {
   const wallList = top(active, by(r => r.dw + r.dd, 'defWr'));
   const perfect = active.filter(r => r.participation != null && r.participation >= 0.9999 && r.possible > 0);
   const week = weekRows ? top(weekRows.filter(r => !r.retired && r.atk >= 3), by('atkWr', 'ow', 'atk'), 3) : [];
-  return { mvp: mvpList[0] || null, mvpList, bestAtk: atkList[0] || null, atkList, bestDef: defList[0] || null, defList,
+  return { allScored: qualified, mvp: mvpList[0] || null, mvpList, bestAtk: atkList[0] || null, atkList, bestDef: defList[0] || null, defList,
     mostWins: winsList[0] || null, wall: wallList[0] || null, perfect, weekStars: week, clan, maxAtk, maxDef };
 }

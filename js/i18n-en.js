@@ -1,5 +1,17 @@
 // Traducciones al inglés. Clave = texto exacto en español (sin espacios en los bordes).
 export const EN = {
+  // comunidades
+  'Comunidad': 'Community', 'Clanes': 'Clans', 'Comunidades': 'Communities', 'Mi comunidad': 'My community', '(ninguna)': '(none)',
+  'Una comunidad agrupa varios clanes bajo un administrador que los ve en conjunto. Solo tú puedes crear, renombrar o borrar comunidades y asignar sus administradores.': 'A community groups several clans under an administrator who sees them together. Only you can create, rename or delete communities and assign their administrators.',
+  'Ves en conjunto los clanes de tu comunidad (solo lectura) y eliges quién es dueño o editor de cada uno desde la pestaña Clan. Solo se muestran nicks.': 'You see your community\'s clans together (read-only) and choose who owns or edits each one from the Clan tab. Only nicks are shown.',
+  'Renombrar': 'Rename', 'Borrar comunidad': 'Delete community', 'Nombre de la nueva comunidad': 'New community name', 'Crear comunidad': 'Create community',
+  'Clanes de la comunidad': 'Community clans', 'Sin clanes todavía.': 'No clans yet.', 'Agregar clan…': 'Add clan…', 'Agregar': 'Add',
+  'Administradores de la comunidad': 'Community administrators', 'Nadie todavía.': 'Nobody yet.', 'Elegir usuario…': 'Choose user…', 'Asignar': 'Assign',
+  'Tú ves el correo aquí; el administrador de comunidad solo verá nicks.': 'You see the email here; the community administrator will only see nicks.',
+  'Clanes: resumen de la temporada': 'Clans: season summary', 'Último dato': 'Last data', 'Sin datos todavía': 'No data yet', 'La comunidad no tiene clanes.': 'The community has no clans.',
+  'Mejores jugadores de la comunidad': 'Top players of the community', 'Puntaje': 'Score', 'Clan:': 'Clan:',
+  'Puntaje MVP calculado dentro de cada clan (ver fórmula en el dashboard) y ordenado entre todos los clanes.': 'MVP score computed within each clan (see the formula on the dashboard) and sorted across all clans.',
+  'Nuevo nombre de la comunidad': 'New community name', '¿Borrar esta comunidad? Los clanes no se borran, solo dejan de estar agrupados.': 'Delete this community? Clans are not deleted, they just stop being grouped.',
   // cabecera y navegación
   'Modo local (sin Firebase)': 'Local mode (no Firebase)', 'Pantalla pública': 'Public page', 'Cargando…': 'Loading…',
   'Temporada': 'Season', 'Semanas': 'Weeks', 'Jugadores': 'Players', 'Clan': 'Clan', 'Admin': 'Admin', 'Cargar capturas': 'Upload screenshots',

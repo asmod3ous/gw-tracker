@@ -19,7 +19,7 @@ function heat(v) { // rojo -> blanco -> verde, como la planilla
 const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
 
 // ---------- estado ----------
-const state = { nick: null, glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
+const state = { comms: [], nick: null, glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
 
 async function boot() {
   const sel = $('#lang'); sel.value = getLang();
@@ -125,7 +125,16 @@ async function loadClans() {
     const mine = new Set(state.clans.map(c => c.id));
     state.clans = [...state.clans, ...all.filter(c => !mine.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true }))];
   }
+  state.comms = state.store.mode === 'firebase' ? await state.store.myCommunities().catch(e => { console.error(e); return []; }) : [];
+  if (!state.glob.admin) { // admins de comunidad: ven en solo lectura los clanes de su comunidad
+    for (const cm of state.comms) {
+      const have = new Set(state.clans.map(c => c.id));
+      const cc = await state.store.listCommunityClans(cm.id).catch(() => []);
+      state.clans = [...state.clans, ...cc.filter(c => !have.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true }))];
+    }
+  }
   document.querySelector('#tabs [data-tab=admin]').hidden = !state.glob.admin;
+  document.querySelector('#tabs [data-tab=community]').hidden = !(state.glob.admin || state.comms.length);
   const join = new URLSearchParams(location.search).get('join');
   if (join && !state.clans.some(c => c.id === join)) return renderNoClan(join);
   const sel = $('#clanSelect');
@@ -190,11 +199,12 @@ async function reloadData() {
 const canEdit = () => ['owner', 'editor'].includes(state.clan?.role);
 const perWeek = () => state.clan?.settings?.attacksPerWeek ?? PER_WEEK;
 const isOwner = () => state.clan?.role === 'owner';
+const canManageRoles = () => isOwner() || !!state.clan?.manager;
 const playerMap = () => Object.fromEntries(state.players.map(p => [p.id, p]));
 const latestSnap = () => state.snapshots[state.snapshots.length - 1] || null;
 
 function render() {
-  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan, admin: renderAdmin })[state.tab]();
+  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan, community: renderCommunity, admin: renderAdmin })[state.tab]();
 }
 
 // ---------- Cargar capturas ----------
@@ -638,7 +648,7 @@ function renderPlayers() {
 async function renderClan() {
   const c = state.clan;
   const link = `${location.origin}${location.pathname}?join=${encodeURIComponent(c.id)}`;
-  const members = state.store.mode === 'firebase' && isMember() ? await state.store.listMembers(c.id) : [];
+  const members = state.store.mode === 'firebase' && (isMember() || state.clan.manager) ? await state.store.listMembers(c.id) : [];
   // datos personales: solo el admin global puede leer users/{uid}
   const priv = state.glob.admin && members.length ? Object.fromEntries((await state.store.listUsers().catch(() => [])).map(u => [u.uid, u])) : {};
   const roleNames = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pending: 'Pendiente' };
@@ -662,8 +672,8 @@ async function renderClan() {
   ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nick</th>${state.glob.admin ? '<th class="l">Nombre real (solo admin)</th><th class="l">Correo (solo admin)</th>' : ''}<th class="l">Rol</th><th></th></tr></thead><tbody>
     ${members.sort((a, b) => (a.role === 'pending' ? -1 : 0) - (b.role === 'pending' ? -1 : 0)).map(m => `<tr>
       <td class="l">${esc(m.nick || '—')}</td>${state.glob.admin ? `<td class="l">${esc(priv[m.uid]?.displayName || '')}</td><td class="l">${esc(priv[m.uid]?.email || '')}</td>` : ''}
-      <td class="l">${isOwner() && m.role !== 'owner' ? `<select data-uid="${esc(m.uid)}">${['pending', 'viewer', 'editor'].map(r => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${roleNames[r]}</option>`).join('')}</select>` : roleNames[m.role]}</td>
-      <td>${isOwner() && m.role !== 'owner' ? `<button class="danger" data-kick="${esc(m.uid)}">Quitar</button>` : ''}</td></tr>`).join('')}
+      <td class="l">${canManageRoles() && (m.role !== 'owner' || c.manager) ? `<select data-uid="${esc(m.uid)}">${(c.manager ? ['pending', 'viewer', 'editor', 'owner'] : ['pending', 'viewer', 'editor']).map(r => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${roleNames[r]}</option>`).join('')}</select>` : roleNames[m.role]}</td>
+      <td>${canManageRoles() && (m.role !== 'owner' || c.manager) ? `<button class="danger" data-kick="${esc(m.uid)}">Quitar</button>` : ''}</td></tr>`).join('')}
   </tbody></table></div>` : ''}`;
   if ($('#pub')) {
     $('#pub').onclick = async () => {
@@ -691,6 +701,86 @@ async function renderClan() {
   });
 }
 const isMember = () => ['owner', 'editor', 'viewer'].includes(state.clan?.role);
+
+
+// ---------- Comunidades (super admin > admin de comunidad > dueño/editor > miembro) ----------
+let commSel = null;
+async function renderCommunity() {
+  main().onchange = main().onclick = null;
+  const sa = state.glob.admin;
+  const comms = (await state.store.myCommunities().catch(() => [])).sort((a, b) => a.name.localeCompare(b.name));
+  state.comms = comms;
+  if (!comms.some(c => c.id === commSel)) commSel = comms[0]?.id || null;
+  const cur = comms.find(c => c.id === commSel);
+  const [clans, admins, allClans, users] = cur ? await Promise.all([
+    state.store.listCommunityClans(cur.id), sa ? state.store.listCommunityAdmins(cur.id) : [],
+    sa ? state.store.listAllClans() : [], sa ? state.store.listUsers().catch(() => []) : []]) : [[], [], [], []];
+  const linked = new Set(clans.map(c => c.id));
+  const pickClans = allClans.filter(c => !linked.has(c.id));
+  const adminSet = new Set(admins.map(a => a.uid));
+  const pickUsers = users.filter(u => !adminSet.has(u.uid)).sort((x, y) => (x.nick || '').localeCompare(y.nick || ''));
+  // resumen transversal: calculamos cada clan con sus datos
+  const summaries = [];
+  for (const c of clans) {
+    try {
+      const [pl, sn] = await Promise.all([state.store.listPlayers(c.id), state.store.listSnapshots(c.id)]);
+      const snaps = sortSnapshots(sn);
+      if (!snaps.length) { summaries.push({ clan: c, empty: true }); continue; }
+      const pm = Object.fromEntries(pl.map(p => [p.id, p]));
+      const season = snaps[snaps.length - 1].season;
+      const rows = seasonTable(snaps, season, pm, PER_WEEK);
+      const k = computeKpis(rows, null);
+      summaries.push({ clan: c, season, k, date: snaps[snaps.length - 1].date, worst: worstPlayer(rows) });
+    } catch (e) { console.error(e); summaries.push({ clan: c, error: e.code || e.message }); }
+  }
+  const ok = summaries.filter(x => x.k);
+  const ranked = ok.flatMap(x => x.k.allScored.map(r => ({ ...r, clanName: x.clan.name }))).sort((a, b) => b.mvp - a.mvp).slice(0, 25);
+  const bestClan = [...ok].sort((a, b) => (b.k.clan.atkWr ?? -1) - (a.k.clan.atkWr ?? -1));
+  main().innerHTML = `<div class="card"><h2>${sa ? 'Comunidades' : 'Mi comunidad'}</h2>
+      <p class="muted">${sa ? 'Una comunidad agrupa varios clanes bajo un administrador que los ve en conjunto. Solo tú puedes crear, renombrar o borrar comunidades y asignar sus administradores.' : 'Ves en conjunto los clanes de tu comunidad (solo lectura) y eliges quién es dueño o editor de cada uno desde la pestaña Clan. Solo se muestran nicks.'}</p>
+      <div class="row"><label class="f">Comunidad<select id="commSel">${comms.map(c => `<option value="${esc(c.id)}" ${c.id === commSel ? 'selected' : ''}>${esc(c.name)}</option>`).join('') || '<option value="">(ninguna)</option>'}</select></label>
+      ${sa && cur ? '<button id="commRename">Renombrar</button><button class="danger" id="commDel">Borrar comunidad</button>' : ''}</div>
+      ${sa ? `<div class="row" style="margin-top:12px"><input id="commNew" placeholder="Nombre de la nueva comunidad" maxlength="60"><button class="primary" id="commCreate">Crear comunidad</button></div>` : ''}</div>
+    ${cur && sa ? `<div class="grid2"><div class="card tablewrap"><h2>Clanes de la comunidad</h2>
+        <table><tbody>${clans.map(c => `<tr><td class="l">${esc(c.name)}</td><td><button class="danger" data-unlink="${esc(c.id)}">Quitar</button></td></tr>`).join('') || '<tr><td class="l muted">Sin clanes todavía.</td></tr>'}</tbody></table>
+        <div class="row" style="margin-top:12px"><select id="linkSel"><option value="">Agregar clan…</option>${pickClans.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button class="primary" id="link">Agregar</button></div>
+        <p id="commMsg" class="err-msg"></p></div>
+      <div class="card tablewrap"><h2>Administradores de la comunidad</h2>
+        <table><tbody>${admins.map(a => `<tr><td class="l">${esc(a.nick || '—')}</td><td><button class="danger" data-rmadm="${esc(a.uid)}">Quitar</button></td></tr>`).join('') || '<tr><td class="l muted">Nadie todavía.</td></tr>'}</tbody></table>
+        <div class="row" style="margin-top:12px"><select id="admSel"><option value="">Elegir usuario…</option>${pickUsers.map(u => `<option value="${esc(u.uid)}">${esc(u.nick || '—')} · ${esc(u.email)}</option>`).join('')}</select><button class="primary" id="addAdm">Asignar</button></div>
+        <p class="muted">Tú ves el correo aquí; el administrador de comunidad solo verá nicks.</p></div></div>` : ''}
+    ${cur ? `<div class="card tablewrap"><h2>Clanes: resumen de la temporada</h2>
+      <table><thead><tr><th class="l">Clan</th><th>Jugadores</th><th>Ataques</th><th>WR ataque</th><th>WR defensa</th><th>Participación</th><th class="l">MVP</th><th class="l">Último dato</th></tr></thead><tbody>
+      ${summaries.map(x => x.k ? `<tr><td class="l"><a href="#" data-open="${esc(x.clan.id)}">${esc(x.clan.name)}</a></td><td>${x.k.clan.players}</td><td>${x.k.clan.attacks}</td>
+        <td style="${heat(x.k.clan.atkWr)}">${pct(x.k.clan.atkWr)}</td><td style="${heat(x.k.clan.defWr)}">${pct(x.k.clan.defWr)}</td><td>${pct(x.k.clan.participation)}</td>
+        <td class="l">${esc(x.k.mvp?.name || '–')}</td><td class="l">${esc(x.date)}</td></tr>`
+        : `<tr><td class="l">${esc(x.clan.name)}</td><td colspan="7" class="l muted">${x.error ? esc(x.error) : 'Sin datos todavía'}</td></tr>`).join('') || '<tr><td class="l muted" colspan="8">La comunidad no tiene clanes.</td></tr>'}
+      </tbody></table></div>
+    ${ranked.length ? `<div class="card tablewrap"><h2>Mejores jugadores de la comunidad</h2>
+      <p class="muted">Puntaje MVP calculado dentro de cada clan (ver fórmula en el dashboard) y ordenado entre todos los clanes.</p>
+      <table><thead><tr><th class="l">#</th><th class="l">Jugador</th><th class="l">Clan</th><th>Ataques</th><th>WR ataque</th><th>WR defensa</th><th>Puntaje</th></tr></thead><tbody>
+      ${ranked.map((r, i) => `<tr><td class="l">${i + 1}</td><td class="l">${esc(r.name)}</td><td class="l">${esc(r.clanName)}</td><td>${r.atk}</td><td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.mvp.toFixed(1)}</td></tr>`).join('')}
+      </tbody></table></div>` : ''}
+    ${bestClan.length > 1 ? `<div class="card"><p>Mejor WR de ataque entre clanes: <b>${esc(bestClan[0].clan.name)}</b> (${pct(bestClan[0].k.clan.atkWr)}).</p></div>` : ''}` : ''}`;
+  main().onchange = e => { if (e.target.id === 'commSel') { commSel = e.target.value; renderCommunity(); } };
+  main().onclick = async e => {
+    const fail = err => { console.error(err); const m = $('#commMsg'); if (m) m.textContent = err.message; else alert(err.message); };
+    try {
+      const op = e.target.closest('[data-open]');
+      if (op) { e.preventDefault(); const sel = $('#clanSelect'); sel.value = op.dataset.open; state.tab = 'season'; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === 'season')); return openClan(op.dataset.open); }
+      if (!sa) return;
+      const ul = e.target.closest('[data-unlink]');
+      if (ul) { await state.store.removeClanFromCommunity(cur.id, ul.dataset.unlink); return renderCommunity(); }
+      const ra = e.target.closest('[data-rmadm]');
+      if (ra) { await state.store.removeCommunityAdmin(cur.id, ra.dataset.rmadm); return renderCommunity(); }
+      if (e.target.id === 'commCreate') { const n = $('#commNew').value.trim(); if (!n) return; commSel = await state.store.createCommunity(n); return renderCommunity(); }
+      if (e.target.id === 'commRename') { const n = (prompt(t('Nuevo nombre de la comunidad'), cur.name) || '').trim(); if (!n) return; await state.store.renameCommunity(cur.id, n); return renderCommunity(); }
+      if (e.target.id === 'commDel') { if (!confirm(t('¿Borrar esta comunidad? Los clanes no se borran, solo dejan de estar agrupados.'))) return; await state.store.deleteCommunity(cur.id); commSel = null; return renderCommunity(); }
+      if (e.target.id === 'link' && $('#linkSel').value) { const c = allClans.find(x => x.id === $('#linkSel').value); await state.store.addClanToCommunity(cur.id, c); return renderCommunity(); }
+      if (e.target.id === 'addAdm' && $('#admSel').value) { const u = users.find(x => x.uid === $('#admSel').value); await state.store.addCommunityAdmin(cur.id, cur.name, u); return renderCommunity(); }
+    } catch (err) { fail(err); }
+  };
+}
 
 // ---------- Admin global ----------
 async function renderAdmin() {

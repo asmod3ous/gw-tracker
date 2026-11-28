@@ -26,6 +26,17 @@ Abre `index.html` desde un servidor estático (`python3 -m http.server`). Con `j
 - Semanas: cada registro guarda `weekNo` (semana de la temporada); la primera carga es línea base acumulada. Posibles = 9 × semanas activas de cada jugador; lo no usado es "undone" (derrota). Jugadores que desaparecen quedan como retirados.
 - Tests de reglas: `npm i firebase-tools @firebase/rules-unit-testing firebase` y `npx firebase emulators:exec --only firestore --project gwt-test "node test/rules.test.mjs"` (con `firestore.rules` y `firebase.json` en la carpeta de trabajo).
 
+## Comunidades (rol intermedio)
+
+Jerarquía: **super admin** (`admins/{uid}`) > **admin de comunidad** > dueño/editor de clan > miembro.
+
+- `communities/{cid}` {name}, con subcolecciones `clans/{clanId}` y `admins/{uid}` (solo nick, nunca correo).
+- `clanLinks/{clanId}` {communityId, name}: enlace inverso que usan las reglas para saber a qué comunidad pertenece un clan (un clan solo puede estar en una).
+- `users/{uid}/communities/{cid}`: índice para que cada admin de comunidad encuentre la suya.
+- Solo el super admin escribe `communities`, `clanLinks` y los índices. Un admin de comunidad **lee** todo lo de los clanes de su comunidad (jugadores, snapshots, miembros con nick) pero **no escribe datos**; sí puede cambiar roles (owner/editor/viewer/pending), quitar miembros y renombrar/ajustar el clan.
+- Correos y nombres reales siguen en `users/{uid}`, legible solo por el propio usuario y el super admin.
+- UI: pestaña **Comunidad** (super admin: CRUD de comunidades, clanes y administradores; admin de comunidad: resumen transversal y ranking entre clanes).
+
 ## Interfaz
 - Inicio: pestaña **Temporada** (dashboard con MVP, mejor ataque/defensa, tops). **Cargar capturas** es la última pestaña; el motor OCR (Tesseract.js y sus modelos) se descarga solo al pulsar *Leer capturas*.
 - Idioma español/inglés (selector arriba a la derecha, se recuerda en el navegador). La app está escrita en español; el inglés se aplica traduciendo el DOM con `js/i18n-en.js`.

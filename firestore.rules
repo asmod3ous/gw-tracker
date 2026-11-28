@@ -15,12 +15,18 @@ service cloud.firestore {
     function isGlobalViewer() {
       return isAdmin() || (signedIn() && exists(/databases/$(database)/documents/globalViewers/$(request.auth.uid)));
     }
+    // --- Comunidades: agrupan clanes; su admin ve todos los clanes de SU comunidad y elige quién administra cada clan ---
+    function clanLinkPath(clanId) { return /databases/$(database)/documents/clanLinks/$(clanId); }
+    function isCommunityAdmin(cid) { return signedIn() && cid is string && exists(/databases/$(database)/documents/communities/$(cid)/admins/$(request.auth.uid)); }
+    function isCommAdminOfClan(clanId) { return signedIn() && exists(clanLinkPath(clanId)) && isCommunityAdmin(get(clanLinkPath(clanId)).data.communityId); }
+    // quien puede gestionar roles y ajustes de un clan sin ser su dueño: super admin o admin de su comunidad
+    function canManageClan(clanId) { return isAdmin() || isCommAdminOfClan(clanId); }
     function memberPath(clanId) { return /databases/$(database)/documents/clans/$(clanId)/members/$(request.auth.uid); }
     function role(clanId) {
       return signedIn() && exists(memberPath(clanId)) ? get(memberPath(clanId)).data.role : null;
     }
     function isMember(clanId) { return role(clanId) in ['owner', 'editor', 'viewer']; }
-    function canRead(clanId)  { return isMember(clanId) || isGlobalViewer(); }
+    function canRead(clanId)  { return isMember(clanId) || isGlobalViewer() || isCommAdminOfClan(clanId); }
     function canEdit(clanId)  { return role(clanId) in ['owner', 'editor']; }
     function isOwner(clanId)  { return role(clanId) == 'owner'; }
     function str(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
@@ -52,12 +58,44 @@ service cloud.firestore {
       allow delete: if false;
 
       // Índice de clanes de cada usuario (solo él lo ve y lo modifica).
+      // Comunidades que administra este usuario (la escribe solo el super admin)
+      match /communities/{cid} {
+        allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+        allow create, update: if isAdmin() && request.resource.data.keys().hasOnly(['name', 'addedAt']) && str(request.resource.data.name, 60);
+        allow delete: if isAdmin();
+      }
       match /clans/{clanId} {
         allow read, delete: if signedIn() && request.auth.uid == uid;
         allow create, update: if signedIn() && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['name', 'joinedAt'])
           && str(request.resource.data.name, 60);
       }
+    }
+
+    // --- Comunidades (solo el super admin las crea y administra) ---
+    match /communities/{cid} {
+      allow read: if isAdmin() || isCommunityAdmin(cid);
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'createdBy', 'createdAt'])
+        && str(request.resource.data.name, 60);
+      allow delete: if isAdmin();
+      match /clans/{clanId} {
+        allow read: if isAdmin() || isCommunityAdmin(cid);
+        allow create, update: if isAdmin() && request.resource.data.keys().hasOnly(['name', 'addedAt']) && str(request.resource.data.name, 60);
+        allow delete: if isAdmin();
+      }
+      match /admins/{uid} {
+        allow read: if isAdmin() || isCommunityAdmin(cid);
+        allow create, update: if isAdmin() && request.resource.data.keys().hasOnly(['nick', 'addedAt']) && request.resource.data.nick is string && request.resource.data.nick.size() <= 20;
+        allow delete: if isAdmin();
+      }
+    }
+    // Enlace clan -> comunidad (lo usan las reglas para saber a qué comunidad pertenece un clan)
+    match /clanLinks/{clanId} {
+      allow read: if isAdmin() || isCommunityAdmin(resource.data.communityId);
+      allow create, update: if isAdmin() && request.resource.data.keys().hasOnly(['communityId', 'name'])
+        && str(request.resource.data.communityId, 40) && str(request.resource.data.name, 60);
+      allow delete: if isAdmin();
     }
 
     // --- Pantalla pública: resumen opcional, legible por cualquiera ---
@@ -81,7 +119,7 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && str(request.resource.data.name, 60)
         && getAfter(memberPath(clanId)).data.role == 'owner';
-      allow update: if isOwner(clanId) && onlyChanged(['name', 'settings'])
+      allow update: if (isOwner(clanId) || isCommAdminOfClan(clanId)) && onlyChanged(['name', 'settings'])
         && str(request.resource.data.name, 60);
       allow delete: if false;
 
@@ -106,6 +144,9 @@ service cloud.firestore {
           if (isOwner(clanId) && uid != request.auth.uid
               && onlyChanged(['role'])
               && request.resource.data.role in ['editor', 'viewer', 'pending'])
+          // el super admin o el admin de la comunidad eligen quién administra el clan (incluido el dueño)
+          || (canManageClan(clanId) && onlyChanged(['role'])
+              && request.resource.data.role in ['owner', 'editor', 'viewer', 'pending'])
           // cada uno puede cambiar su propio nick
           || (signedIn() && request.auth.uid == uid && onlyChanged(['nick']) && nickOk(request.resource.data.nick))
           // el admin global puede limpiar datos personales antiguos (migración): deja solo role, nick y joinedAt
@@ -114,6 +155,7 @@ service cloud.firestore {
               && request.resource.data.nick is string && request.resource.data.nick.size() <= 20);
         // El dueño puede expulsar; cualquiera (menos el dueño) puede salirse.
         allow delete: if (isOwner(clanId) && uid != request.auth.uid)
+          || canManageClan(clanId)
           || (signedIn() && uid == request.auth.uid && resource.data.role != 'owner');
       }
 

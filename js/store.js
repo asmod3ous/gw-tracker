@@ -4,6 +4,11 @@
 //   users/{uid}/clans/{clanId}            -> {name, joinedAt}     (índice de clanes del usuario)
 //   clans/{clanId}                        -> {name, createdBy, createdAt, settings:{attacksPerWeek}}
 //   users/{uid}                           -> PRIVADO (solo el usuario y el admin global): {email, displayName, nick, lastLogin}
+//   communities/{cid}                     -> {name, createdBy, createdAt}  (solo el super admin las escribe)
+//   communities/{cid}/clans/{clanId}      -> {name, addedAt}   clanes de la comunidad
+//   communities/{cid}/admins/{uid}        -> {nick, addedAt}   admins de la comunidad (sin correo)
+//   clanLinks/{clanId}                    -> {communityId, name}  enlace clan -> comunidad que usan las reglas
+//   users/{uid}/communities/{cid}         -> {name, addedAt}   índice de las comunidades que administra el usuario
 //   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, nick, joinedAt}  (sin datos personales)
 //   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
 //   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
@@ -47,6 +52,9 @@ class LocalStore {
   async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
   async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
   async registerProfile() {}
+  async myCommunities() { return []; } async listCommunities() { return []; } async listCommunityClans() { return []; }
+  async listCommunityAdmins() { return []; } async createCommunity() {} async renameCommunity() {} async deleteCommunity() {}
+  async addClanToCommunity() {} async removeClanFromCommunity() {} async addCommunityAdmin() {} async removeCommunityAdmin() {}
   async getNick() { return 'local'; } async setNick() {} async syncNick() {} async adminCleanMembers() { return { cleaned: 0, total: 0 }; }
   async globalRole() {
     if (this._g) return this._g;
@@ -129,11 +137,19 @@ class FirebaseStore {
     if (!c.exists()) return null;
     let role = m.exists() ? m.data().role : null;
     // lectores globales y admins ven cualquier clan en solo lectura
+    let manager = false; // puede elegir quién administra el clan (super admin o admin de su comunidad)
     if (!['owner', 'editor', 'viewer'].includes(role)) {
       const g = await this.globalRole();
-      if (g.admin || g.viewer) role = 'viewer';
+      if (g.admin || g.viewer) { role = 'viewer'; manager = g.admin; }
+      else {
+        const link = await getDoc(this._d('clanLinks', id)).catch(() => null);
+        if (link?.exists()) {
+          const a = await getDoc(this._d('communities', link.data().communityId, 'admins', this.uid)).catch(() => null);
+          if (a?.exists()) { role = 'viewer'; manager = true; }
+        }
+      }
     }
-    return { id, ...c.data(), role };
+    return { id, ...c.data(), role, manager };
   }
   updateClanSettings(id, settings) { return this.F.updateDoc(this._d('clans', id), { settings }); }
   async listMembers(id) {
@@ -163,6 +179,75 @@ class FirebaseStore {
     return setDoc(this._d('clans', id, 'snapshots', snap.date), { ...snap, createdBy: this.uid, updatedAt: serverTimestamp() });
   }
   deleteSnapshot(id, date) { return this.F.deleteDoc(this._d('clans', id, 'snapshots', date)); }
+
+  // --- comunidades ---
+  /** Comunidades que el usuario administra (el super admin ve todas). */
+  async myCommunities() {
+    const g = await this.globalRole();
+    if (g.admin) return this.listCommunities();
+    const s = await this.F.getDocs(this._c('users', this.uid, 'communities')).catch(() => null);
+    return s ? s.docs.map(d => ({ id: d.id, name: d.data().name })) : [];
+  }
+  async listCommunities() {
+    const s = await this.F.getDocs(this._c('communities'));
+    return s.docs.map(d => ({ id: d.id, name: d.data().name }));
+  }
+  async listCommunityClans(cid) {
+    const s = await this.F.getDocs(this._c('communities', cid, 'clans'));
+    return s.docs.map(d => ({ id: d.id, name: d.data().name }));
+  }
+  async listCommunityAdmins(cid) {
+    const s = await this.F.getDocs(this._c('communities', cid, 'admins'));
+    return s.docs.map(d => ({ uid: d.id, nick: d.data().nick }));
+  }
+  async createCommunity(name) {
+    const ref = this.F.doc(this._c('communities'));
+    await this.F.setDoc(ref, { name, createdBy: this.uid, createdAt: this.F.serverTimestamp() });
+    return ref.id;
+  }
+  async renameCommunity(cid, name) {
+    const { writeBatch, serverTimestamp } = this.F;
+    const b = writeBatch(this.db);
+    b.update(this._d('communities', cid), { name });
+    for (const a of await this.listCommunityAdmins(cid)) b.set(this._d('users', a.uid, 'communities', cid), { name, addedAt: serverTimestamp() });
+    await b.commit();
+  }
+  /** Borra la comunidad y todo lo que cuelga de ella (enlaces, admins e índices). Los clanes no se tocan. */
+  async deleteCommunity(cid) {
+    const { deleteDoc } = this.F;
+    for (const c of await this.listCommunityClans(cid)) { await deleteDoc(this._d('clanLinks', c.id)); await deleteDoc(this._d('communities', cid, 'clans', c.id)); }
+    for (const a of await this.listCommunityAdmins(cid)) { await deleteDoc(this._d('users', a.uid, 'communities', cid)); await deleteDoc(this._d('communities', cid, 'admins', a.uid)); }
+    await deleteDoc(this._d('communities', cid));
+  }
+  async addClanToCommunity(cid, clan) {
+    const { getDoc, writeBatch, serverTimestamp } = this.F;
+    const cur = await getDoc(this._d('clanLinks', clan.id));
+    if (cur.exists() && cur.data().communityId !== cid) throw new Error('Ese clan ya pertenece a otra comunidad. Quítalo de allí primero.');
+    const b = writeBatch(this.db);
+    b.set(this._d('communities', cid, 'clans', clan.id), { name: clan.name, addedAt: serverTimestamp() });
+    b.set(this._d('clanLinks', clan.id), { communityId: cid, name: clan.name });
+    await b.commit();
+  }
+  async removeClanFromCommunity(cid, clanId) {
+    const b = this.F.writeBatch(this.db);
+    b.delete(this._d('communities', cid, 'clans', clanId));
+    b.delete(this._d('clanLinks', clanId));
+    await b.commit();
+  }
+  /** Solo se guarda el nick del admin de comunidad (nunca su correo). */
+  async addCommunityAdmin(cid, cname, user) {
+    const { writeBatch, serverTimestamp } = this.F;
+    const b = writeBatch(this.db);
+    b.set(this._d('communities', cid, 'admins', user.uid), { nick: user.nick || '', addedAt: serverTimestamp() });
+    b.set(this._d('users', user.uid, 'communities', cid), { name: cname, addedAt: serverTimestamp() });
+    await b.commit();
+  }
+  async removeCommunityAdmin(cid, uid) {
+    const b = this.F.writeBatch(this.db);
+    b.delete(this._d('communities', cid, 'admins', uid));
+    b.delete(this._d('users', uid, 'communities', cid));
+    await b.commit();
+  }
 
   // --- perfil, roles globales y pantalla pública ---
   /** Guarda correo/nombre real en el perfil PRIVADO (nunca en el clan) y devuelve el nick, si ya tiene. */
