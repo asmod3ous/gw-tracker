@@ -252,11 +252,18 @@ function prevSnapForReview() {
 function itemWeeks(it, prev) { return autoWeeks(it, prev).weeks; }
 /** No hechos automáticos de una fila de la revisión: fichas del periodo menos ataques hechos en el periodo. */
 function autoUndone(it, prev) {
+  // Quien entró a mitad de periodo (no estaba en el registro anterior, o en la línea base tiene muy pocos ataques)
+  // no pudo "omitir" ataques: no hechos = 0 por defecto (editable).
+  if (enteredMidPeriod(it, prev)) return 0;
   const p = prev?.entries?.[it.playerId];
   const delta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
   return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - delta);
 }
 const itemUndone = (it, prev) => it.undone ?? autoUndone(it, prev);
+function enteredMidPeriod(it, prev) {
+  if (prev) return !prev.entries?.[it.playerId];
+  return autoWeeks(it, prev).suspect;
+}
 /** Semanas automáticas: intervalo completo para quien ya estaba; estimación por ataques para quien entra (o en la línea base). */
 function autoWeeks(it, prev) {
   const interval = defaultWeeks(state.review.weekNo, prev);
@@ -278,8 +285,8 @@ function reviewIssues(it, prev) {
   const atkDelta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
   const poss = itemWeeks(it, prev) * state.review.perWeek;
   const aw = autoWeeks(it, prev);
-  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: pocos ataques, se calculan ${autoUndone(it, prev)} no hechos (ajusta "No hechos" si no es así)`]);
-  else if (prev && !p) iss.push(['warn', `Entra en esta carga: cuenta ${itemWeeks(it, prev)} sem.`]);
+  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: entró a mitad de periodo, no hechos = 0 (ajusta "No hechos" si no es así)`]);
+  else if (prev && !p) iss.push(['warn', `Entra en esta carga: no hechos = 0 por defecto`]);
   if (!it.playerId && /[0OIl|1]/.test(it.name)) iss.push(['warn', 'Revisa el nombre: el OCR confunde 0/O y 1/l/I']);
   if (atkDelta > poss) iss.push(['bad', `Más ataques (${atkDelta}) que fichas (${poss}): revisa la semana`]);
   else if (itemUndone(it, prev) > 0) iss.push(['ok', `${itemUndone(it, prev)} no hechos (cuentan como derrota)`]);
