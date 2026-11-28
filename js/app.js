@@ -1,7 +1,7 @@
 import { createStore } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity } from './match.js';
-import { computeKpis, MVP_WEIGHTS, MIN_PARTICIPATION, MIN_DEFENSES } from './dashboard.js';
+import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
 import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone } from './stats.js';
 
@@ -513,7 +513,7 @@ function dashboardHtml(k, worst) {
       <div><b>${c.undone}</b><span>no hechos</span></div>
     </div>
     <div class="kpis">
-      ${kpiCard('🏆', 'MVP de la temporada', k.mvp, k.mvp ? `${k.mvp.mvp.toFixed(1)} pts · WR ataque ${pct(k.mvp.atkWr)} · participación ${pct(k.mvp.participation)} · WR defensa ${pct(k.mvp.defWr)}` : '', 'gold')}
+      ${kpiCard('🏆', 'MVP de la temporada', k.mvp, k.mvp ? `${k.mvp.mvp.toFixed(1)} pts · ataque ${k.mvp.ow}V ${k.mvp.od}E ${k.mvp.ol}D (${pct(k.mvp.atkWr)}) · defensa ${k.mvp.dw}V ${k.mvp.dd}E ${k.mvp.dl}D` : '', 'gold')}
       ${kpiCard('⚔️', 'Mejor ataque', k.bestAtk, k.bestAtk ? `${pct(k.bestAtk.atkWr)} · ${k.bestAtk.ow}V ${k.bestAtk.od}E ${k.bestAtk.ol}D` : '')}
       ${kpiCard('🛡️', 'Mejor defensa', k.bestDef, k.bestDef ? `${pct(k.bestDef.defWr)} · ${k.bestDef.dw}V ${k.bestDef.dd}E ${k.bestDef.dl}D` : '')}
       ${kpiCard('🔥', 'Más victorias de ataque', k.mostWins, k.mostWins ? `${k.mostWins.ow} victorias de ${k.mostWins.atk} ataques` : '')}
@@ -528,7 +528,7 @@ function dashboardHtml(k, worst) {
       ${topList('Top 5 ataque', k.atkList, r => pct(r.atkWr))}
       ${topList('Top 5 defensa', k.defList, r => pct(r.defWr))}
     </div>
-    <p class="muted formula"><b>Cómo se calcula el MVP:</b> puntaje = 100 × (${Math.round(MVP_WEIGHTS.atk * 100)}% WR ataque + ${Math.round(MVP_WEIGHTS.part * 100)}% participación + ${Math.round(MVP_WEIGHTS.def * 100)}% WR defensa). Solo compiten jugadores activos con al menos ${Math.round(MIN_PARTICIPATION * 100)}% de participación. Mejor ataque: mayor WR de ataque con ese mismo mínimo. Mejor defensa: mayor WR de defensa con al menos ${MIN_DEFENSES} defensas recibidas. Los retirados no entran en los rankings.</p>`;
+    <p class="muted formula"><b>Cómo se calcula el MVP:</b> puntaje = 100 × (${Math.round(MVP_WEIGHTS.atkWins * 100)}% ataques ganados + ${Math.round(MVP_WEIGHTS.atkWr * 100)}% WR de ataque + ${Math.round(MVP_WEIGHTS.defWins * 100)}% defensas ganadas + ${Math.round(MVP_WEIGHTS.defWr * 100)}% WR de defensa + ${Math.round(MVP_WEIGHTS.part * 100)}% participación). Ganados se mide contra el máximo del clan (quien más tiene = 100%). Los WR se suavizan sumando ${SMOOTH_K} intentos con el promedio del clan, para que pocos ataques no inflen el porcentaje. Solo compiten jugadores activos con al menos ${Math.round(MIN_VOLUME * 100)}% de los ataques del que más hizo. Mejor ataque: ${Math.round(BEST_VOL * 100)}% ataques ganados + ${Math.round((1 - BEST_VOL) * 100)}% WR. Mejor defensa: ${Math.round(BEST_VOL * 100)}% defensas ganadas + ${Math.round((1 - BEST_VOL) * 100)}% WR, con al menos ${Math.round(MIN_DEF_VOLUME * 100)}% de las defensas del que más recibió. Los retirados no entran en los rankings.</p>`;
 }
 
 let weekSel = null;

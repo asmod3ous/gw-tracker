@@ -93,15 +93,15 @@ const num = '([\\d.,]+%?)';
 const W = (a) => a; // marcador de legibilidad
 export const PATTERNS = [
   [/^Acumulado al (\S+) · semana (\S+) · (\d+) registro\(s\) · (\d+) jugadores$/, (d, w, n, p) => `Cumulative as of ${d} · week ${w} · ${n} record(s) · ${p} players`],
-  [/^([\d.,]+) pts · WR ataque ([\d.,%]+) · participación ([\d.,%]+) · WR defensa ([\d.,%]+)$/, (s, a, p, d) => `${s} pts · attack WR ${a} · participation ${p} · defense WR ${d}`],
+  [/^([\d.,]+) pts · ataque (\d+)V (\d+)E (\d+)D \(([\d.,%]+)\) · defensa (\d+)V (\d+)E (\d+)D$/, (s, w, d, l, p, a, b, c) => `${s} pts · attack ${w}W ${d}D ${l}L (${p}) · defense ${a}W ${b}D ${c}L`],
   [/^([\d.,]+%) · (\d+)V (\d+)E (\d+)D esa semana$/, (p, w, d, l) => `${p} · ${w}W ${d}D ${l}L that week`],
   [/^([\d.,]+%) · (\d+)V (\d+)E (\d+)D · (\d+) no hechos$/, (p, w, d, l, u) => `${p} · ${w}W ${d}D ${l}L · ${u} undone`],
   [/^([\d.,]+%) · (\d+)V (\d+)E (\d+)D$/, (p, w, d, l) => `${p} · ${w}W ${d}D ${l}L`],
   [/^(\d+) victorias de (\d+) ataques$/, (w, a) => `${w} wins out of ${a} attacks`],
   [/^(\d+) \(V\+E\) de (\d+)$/, (a, b) => `${a} (W+D) out of ${b}`],
   [/^de (\d+)$/, n => `of ${n}`],
-  [/^puntaje = 100 × \((\d+)% WR ataque \+ (\d+)% participación \+ (\d+)% WR defensa\)\. Solo compiten jugadores activos con al menos (\d+)% de participación\. Mejor ataque: mayor WR de ataque con ese mismo mínimo\. Mejor defensa: mayor WR de defensa con al menos (\d+) defensas recibidas\. Los retirados no entran en los rankings\.$/,
-    (a, p, d, m, n) => `score = 100 × (${a}% attack WR + ${p}% participation + ${d}% defense WR). Only active players with at least ${m}% participation compete. Best attack: highest attack WR with that same minimum. Best defense: highest defense WR with at least ${n} defenses received. Retired players are excluded from the rankings.`],
+  [/^puntaje = 100 × \((\d+)% ataques ganados \+ (\d+)% WR de ataque \+ (\d+)% defensas ganadas \+ (\d+)% WR de defensa \+ (\d+)% participación\)\. Ganados se mide contra el máximo del clan \(quien más tiene = 100%\)\. Los WR se suavizan sumando (\d+) intentos con el promedio del clan, para que pocos ataques no inflen el porcentaje\. Solo compiten jugadores activos con al menos (\d+)% de los ataques del que más hizo\. Mejor ataque: (\d+)% ataques ganados \+ (\d+)% WR\. Mejor defensa: (\d+)% defensas ganadas \+ (\d+)% WR, con al menos (\d+)% de las defensas del que más recibió\. Los retirados no entran en los rankings\.$/,
+    (a, r, dd, dr, p, k, m, ba, bw, bd, bdw, md) => `score = 100 × (${a}% attack wins + ${r}% attack WR + ${dd}% defense wins + ${dr}% defense WR + ${p}% participation). Wins are measured against the clan maximum (whoever has the most = 100%). WRs are smoothed by adding ${k} attempts at the clan average, so a few attacks do not inflate the percentage. Only active players with at least ${m}% of the attacks of whoever made the most can compete. Best attack: ${ba}% attack wins + ${bw}% WR. Best defense: ${bd}% defense wins + ${bdw}% WR, with at least ${md}% of the defenses of whoever received the most. Retired players are excluded from the rankings.`],
   [/^(\d+) pts$/, n => `${n} pts`],
   [/^Entró el (\S+)$/, d => `Joined on ${d}`],
   [/^(\d+) clanes registrados\.$/, n => `${n} registered clans.`],
