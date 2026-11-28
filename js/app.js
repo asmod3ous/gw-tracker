@@ -140,7 +140,9 @@ async function openClan(id) {
   $('#tabs').hidden = false;
   document.querySelector('#tabs [data-tab=upload]').hidden = !canEdit();
   renderWho();
-  if (!canEdit() && state.tab === 'upload') state.tab = 'season';
+  // al abrir un clan: tabla de temporada si ya hay datos; si no, a cargar capturas (solo quien puede editar)
+  state.review = null;
+  state.tab = state.snapshots.length || !canEdit() ? 'season' : 'upload';
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
   render();
 }
