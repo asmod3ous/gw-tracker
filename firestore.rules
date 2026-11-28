@@ -1,31 +1,78 @@
 rules_version = '2';
-// Reglas por clan: solo los miembros aceptados leen; solo owner/editor escriben.
+// GW Tracker: reglas de seguridad de Firestore.
+//
+// Roles globales (los asigna solo el administrador, nunca desde la app pública):
+//   admins/{uid}         -> super administrador: lee todos los clanes y gestiona globalViewers.
+//                           Solo se crea a mano desde la consola de Firebase (ningún cliente puede escribir aquí).
+//   globalViewers/{uid}  -> usuarios autorizados por un admin para LEER todos los clanes (solo lectura).
+// Roles por clan: owner / editor / viewer / pending (clans/{id}/members/{uid}).
+// Pública: publicClans/{id} (resumen opcional que publica el dueño del clan), legible sin login.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function isGlobalViewer() {
+      return isAdmin() || (signedIn() && exists(/databases/$(database)/documents/globalViewers/$(request.auth.uid)));
+    }
     function memberPath(clanId) { return /databases/$(database)/documents/clans/$(clanId)/members/$(request.auth.uid); }
     function role(clanId) {
       return signedIn() && exists(memberPath(clanId)) ? get(memberPath(clanId)).data.role : null;
     }
     function isMember(clanId) { return role(clanId) in ['owner', 'editor', 'viewer']; }
+    function canRead(clanId)  { return isMember(clanId) || isGlobalViewer(); }
     function canEdit(clanId)  { return role(clanId) in ['owner', 'editor']; }
     function isOwner(clanId)  { return role(clanId) == 'owner'; }
     function str(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
     function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
 
-    // Índice de clanes de cada usuario (solo él lo ve y lo modifica).
-    match /users/{uid}/clans/{clanId} {
-      allow read, delete: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'joinedAt'])
-        && str(request.resource.data.name, 60);
+    // --- Administración global ---
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;   // para saber si soy admin
+      allow write: if false;                                   // solo consola / Admin SDK
+    }
+    match /globalViewers/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['email', 'displayName', 'addedBy', 'addedAt'])
+        && request.resource.data.addedBy == request.auth.uid;
+      allow delete: if isAdmin();
     }
 
+    // Perfil mínimo de cada usuario, para que un admin pueda buscarlo por correo.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email', 'displayName', 'lastLogin'])
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 200;
+      allow delete: if false;
+
+      // Índice de clanes de cada usuario (solo él lo ve y lo modifica).
+      match /clans/{clanId} {
+        allow read, delete: if signedIn() && request.auth.uid == uid;
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['name', 'joinedAt'])
+          && str(request.resource.data.name, 60);
+      }
+    }
+
+    // --- Pantalla pública: resumen opcional, legible por cualquiera ---
+    match /publicClans/{clanId} {
+      allow read: if true;
+      allow create, update: if canEdit(clanId)
+        && request.resource.data.keys().hasOnly(['name', 'season', 'lastDate', 'playerCount', 'ranking', 'updatedAt'])
+        && str(request.resource.data.name, 60)
+        && request.resource.data.ranking is list && request.resource.data.ranking.size() <= 100;
+      allow delete: if isOwner(clanId) || isAdmin();
+    }
+
+    // --- Clanes ---
     match /clans/{clanId} {
-      // Cualquier usuario autenticado puede ver el nombre del clan (para unirse con el código).
+      // get: cualquier usuario con sesión puede ver nombre/ajustes de un clan si conoce su código (para unirse).
       allow get: if signedIn();
-      allow list: if false;
+      // list: solo admins y lectores globales (pantalla "todos los clanes").
+      allow list: if isGlobalViewer();
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['name', 'createdBy', 'createdAt', 'settings'])
         && request.resource.data.createdBy == request.auth.uid
@@ -36,8 +83,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /members/{uid} {
-        allow read: if isMember(clanId) || (signedIn() && request.auth.uid == uid);
-        // Alta propia: como "pending" en un clan existente, o como "owner" al crear el clan en el mismo batch.
+        allow read: if canRead(clanId) || (signedIn() && request.auth.uid == uid);
+        // Alta propia: "pending" en un clan existente, u "owner" al crear el clan en el mismo batch.
         allow create: if signedIn() && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['role', 'displayName', 'email', 'joinedAt'])
           && (
@@ -56,7 +103,7 @@ service cloud.firestore {
       }
 
       match /players/{playerId} {
-        allow read: if isMember(clanId);
+        allow read: if canRead(clanId);
         allow create, update: if canEdit(clanId)
           && request.resource.data.keys().hasOnly(['name', 'aliases', 'active', 'createdAt'])
           && str(request.resource.data.name, 40)
@@ -66,7 +113,7 @@ service cloud.firestore {
       }
 
       match /snapshots/{date} {
-        allow read: if isMember(clanId);
+        allow read: if canRead(clanId);
         allow create, update: if canEdit(clanId)
           && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && request.resource.data.keys().hasOnly(['date', 'season', 'possibleAttacks', 'entries', 'createdBy', 'updatedAt'])

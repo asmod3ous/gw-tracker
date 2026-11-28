@@ -45,6 +45,14 @@ class LocalStore {
   async listSnapshots(id) { return Object.values(this.db.clans[id].snapshots); }
   async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
   async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
+  async registerProfile() {}
+  async globalRole() { return { admin: false, viewer: false }; }
+  async listAllClans() { return []; }
+  async listGlobalViewers() { return []; } async listUsers() { return []; }
+  async addGlobalViewer() {} async removeGlobalViewer() {}
+  async listPublicClans() { return Object.entries(this.db.clans).map(([id, c]) => ({ id, ...(c.public || {}) })).filter(c => c.name); }
+  async publishClan(id, data) { this.db.clans[id].public = data; this._save(); }
+  async unpublishClan(id) { delete this.db.clans[id].public; this._save(); }
 }
 
 class FirebaseStore {
@@ -60,7 +68,7 @@ class FirebaseStore {
     return this;
   }
   get uid() { return this.auth.currentUser?.uid; }
-  onAuth(cb) { this.A.onAuthStateChanged(this.auth, cb); }
+  onAuth(cb) { this.A.onAuthStateChanged(this.auth, u => { this._g = null; cb(u); }); }
   signIn() { return this.A.signInWithPopup(this.auth, new this.A.GoogleAuthProvider()); }
   signOut() { return this.A.signOut(this.auth); }
   _d(...p) { return this.F.doc(this.db, ...p); }
@@ -102,7 +110,14 @@ class FirebaseStore {
   async getClan(id) {
     const { getDoc } = this.F;
     const [c, m] = await Promise.all([getDoc(this._d('clans', id)), getDoc(this._d('clans', id, 'members', this.uid))]);
-    return c.exists() ? { id, ...c.data(), role: m.exists() ? m.data().role : null } : null;
+    if (!c.exists()) return null;
+    let role = m.exists() ? m.data().role : null;
+    // lectores globales y admins ven cualquier clan en solo lectura
+    if (!['owner', 'editor', 'viewer'].includes(role)) {
+      const g = await this.globalRole();
+      if (g.admin || g.viewer) role = 'viewer';
+    }
+    return { id, ...c.data(), role };
   }
   updateClanSettings(id, settings) { return this.F.updateDoc(this._d('clans', id), { settings }); }
   async listMembers(id) {
@@ -132,4 +147,41 @@ class FirebaseStore {
     return setDoc(this._d('clans', id, 'snapshots', snap.date), { ...snap, createdBy: this.uid, updatedAt: serverTimestamp() });
   }
   deleteSnapshot(id, date) { return this.F.deleteDoc(this._d('clans', id, 'snapshots', date)); }
+
+  // --- perfil, roles globales y pantalla pública ---
+  registerProfile() {
+    const u = this.auth.currentUser;
+    return this.F.setDoc(this._d('users', u.uid), { email: u.email || '', displayName: u.displayName || '', lastLogin: this.F.serverTimestamp() });
+  }
+  async globalRole() {
+    if (this._g) return this._g;
+    const { getDoc } = this.F;
+    const [a, v] = await Promise.all([
+      getDoc(this._d('admins', this.uid)).catch(() => null),
+      getDoc(this._d('globalViewers', this.uid)).catch(() => null),
+    ]);
+    return (this._g = { admin: !!a?.exists(), viewer: !!v?.exists() });
+  }
+  async listAllClans() {
+    const s = await this.F.getDocs(this._c('clans'));
+    return s.docs.map(d => ({ id: d.id, name: d.data().name }));
+  }
+  async listGlobalViewers() {
+    const s = await this.F.getDocs(this._c('globalViewers'));
+    return s.docs.map(d => ({ uid: d.id, ...d.data() }));
+  }
+  async listUsers() {
+    const s = await this.F.getDocs(this._c('users'));
+    return s.docs.map(d => ({ uid: d.id, email: d.data().email, displayName: d.data().displayName }));
+  }
+  addGlobalViewer(u) {
+    return this.F.setDoc(this._d('globalViewers', u.uid), { email: u.email || '', displayName: u.displayName || '', addedBy: this.uid, addedAt: this.F.serverTimestamp() });
+  }
+  removeGlobalViewer(uid) { return this.F.deleteDoc(this._d('globalViewers', uid)); }
+  async listPublicClans() {
+    const s = await this.F.getDocs(this._c('publicClans'));
+    return s.docs.map(d => ({ id: d.id, ...d.data() }));
+  }
+  publishClan(id, data) { return this.F.setDoc(this._d('publicClans', id), { ...data, updatedAt: this.F.serverTimestamp() }); }
+  unpublishClan(id) { return this.F.deleteDoc(this._d('publicClans', id)); }
 }

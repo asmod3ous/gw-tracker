@@ -17,15 +17,17 @@ function heat(v) { // rojo -> blanco -> verde, como la planilla
 const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
 
 // ---------- estado ----------
-const state = { store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'upload', review: null };
+const state = { glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'upload', review: null };
 
 async function boot() {
   state.store = await createStore();
+  if (new URLSearchParams(location.search).has('public')) return renderPublic();
   $('#mode').textContent = state.store.mode === 'local' ? 'Modo local (sin Firebase)' : '';
   state.store.onAuth(async user => {
     state.user = user;
     renderAuth();
     if (!user) return renderLogin();
+    if (state.store.mode === 'firebase') { await state.store.registerProfile().catch(console.error); state.glob = await state.store.globalRole(); }
     await loadClans();
   });
   $('#tabs').addEventListener('click', e => {
@@ -55,6 +57,12 @@ function renderLogin() {
 
 async function loadClans() {
   state.clans = await state.store.myClans();
+  if (state.glob.admin || state.glob.viewer) {
+    const all = await state.store.listAllClans();
+    const mine = new Set(state.clans.map(c => c.id));
+    state.clans = [...state.clans, ...all.filter(c => !mine.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true }))];
+  }
+  document.querySelector('#tabs [data-tab=admin]').hidden = !state.glob.admin;
   const join = new URLSearchParams(location.search).get('join');
   if (join && !state.clans.some(c => c.id === join)) return renderNoClan(join);
   const sel = $('#clanSelect');
@@ -117,7 +125,7 @@ const playerMap = () => Object.fromEntries(state.players.map(p => [p.id, p]));
 const latestSnap = () => state.snapshots[state.snapshots.length - 1] || null;
 
 function render() {
-  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan })[state.tab]();
+  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan, admin: renderAdmin })[state.tab]();
 }
 
 // ---------- Cargar capturas ----------
@@ -439,6 +447,9 @@ async function renderClan() {
     <div class="card"><h2>Ajustes</h2>
       <label class="f">Ataques posibles por semana (por jugador)<input type="number" id="apw" value="${c.settings?.attacksPerWeek ?? 9}" ${isOwner() ? '' : 'disabled'} style="width:90px"></label>
       <p class="muted">Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.</p></div>
+    ${canEdit() ? `<div class="card"><h2>Pantalla pública</h2>
+      <p class="muted">Publica un ranking resumido (nombres de jugadores, rango y winrates de la temporada) visible para cualquiera en <code>?public</code>, sin login. Es opcional y puedes retirarlo cuando quieras.</p>
+      <div class="row"><button id="pub" ${state.snapshots.length ? '' : 'disabled'}>Publicar / actualizar</button><button class="danger" id="unpub">Retirar</button><span id="pubMsg" class="muted"></span></div></div>` : ''}
   </div>
   ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nombre</th><th class="l">Email</th><th class="l">Rol</th><th></th></tr></thead><tbody>
     ${members.sort((a, b) => (a.role === 'pending' ? -1 : 0) - (b.role === 'pending' ? -1 : 0)).map(m => `<tr>
@@ -446,6 +457,16 @@ async function renderClan() {
       <td class="l">${isOwner() && m.role !== 'owner' ? `<select data-uid="${esc(m.uid)}">${['pending', 'viewer', 'editor'].map(r => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${roleNames[r]}</option>`).join('')}</select>` : roleNames[m.role]}</td>
       <td>${isOwner() && m.role !== 'owner' ? `<button class="danger" data-kick="${esc(m.uid)}">Quitar</button>` : ''}</td></tr>`).join('')}
   </tbody></table></div>` : ''}`;
+  if ($('#pub')) {
+    $('#pub').onclick = async () => {
+      const season = latestSnap().season;
+      const ranking = seasonTable(state.snapshots, season, playerMap()).sort((x, y) => (y.atkWr ?? -1) - (x.atkWr ?? -1)).slice(0, 100)
+        .map(r => ({ name: r.name, rank: r.rank ?? null, atkWr: r.atkWr == null ? null : +r.atkWr.toFixed(3), defWr: r.defWr == null ? null : +r.defWr.toFixed(3), participation: r.participation == null ? null : +r.participation.toFixed(3) }));
+      await state.store.publishClan(c.id, { name: c.name, season, lastDate: latestSnap().date, playerCount: ranking.length, ranking });
+      $('#pubMsg').textContent = 'Publicado.';
+    };
+    $('#unpub').onclick = async () => { await state.store.unpublishClan(c.id); $('#pubMsg').textContent = 'Retirado.'; };
+  }
   if ($('#copy')) $('#copy').onclick = () => navigator.clipboard.writeText(link);
   $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
   main().querySelectorAll('select[data-uid]').forEach(s => s.onchange = () => state.store.setMemberRole(c.id, s.dataset.uid, s.value));
@@ -455,5 +476,44 @@ async function renderClan() {
   });
 }
 const isMember = () => ['owner', 'editor', 'viewer'].includes(state.clan?.role);
+
+// ---------- Admin global ----------
+async function renderAdmin() {
+  main().onchange = main().onclick = null;
+  const [viewers, users, clans] = await Promise.all([state.store.listGlobalViewers(), state.store.listUsers(), state.store.listAllClans()]);
+  const vset = new Set(viewers.map(v => v.uid));
+  const cand = users.filter(u => !vset.has(u.uid) && u.uid !== state.user.uid).sort((x, y) => (x.email || '').localeCompare(y.email || ''));
+  main().innerHTML = `<div class="card"><h2>Administración</h2>
+      <p class="muted">Eres administrador global: ves todos los clanes (solo lectura en los que no son tuyos) y decides quién más puede verlos.</p>
+      <p><b>${clans.length}</b> clanes registrados. Elígelos en el selector de arriba.</p></div>
+    <div class="card tablewrap"><h2>Pueden ver todos los clanes</h2>
+      <table><thead><tr><th class="l">Nombre</th><th class="l">Correo</th><th></th></tr></thead><tbody>
+      ${viewers.map(v => `<tr><td class="l">${esc(v.displayName)}</td><td class="l">${esc(v.email)}</td><td><button class="danger" data-rm="${esc(v.uid)}">Quitar</button></td></tr>`).join('') || '<tr><td class="l muted" colspan="3">Nadie todavía.</td></tr>'}
+      </tbody></table>
+      <div class="row" style="margin-top:12px"><select id="addSel" style="min-width:260px"><option value="">Elegir usuario (debe haber iniciado sesión alguna vez)…</option>
+        ${cand.map(u => `<option value="${esc(u.uid)}">${esc(u.displayName)} · ${esc(u.email)}</option>`).join('')}</select><button class="primary" id="add">Dar acceso de lectura</button></div></div>`;
+  main().onclick = async e => {
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { await state.store.removeGlobalViewer(rm.dataset.rm); renderAdmin(); }
+    if (e.target.id === 'add' && $('#addSel').value) {
+      const u = users.find(x => x.uid === $('#addSel').value); await state.store.addGlobalViewer(u); renderAdmin();
+    }
+  };
+}
+
+// ---------- Pantalla pública (sin login) ----------
+async function renderPublic() {
+  $('#tabs').hidden = true; $('#btnAuth').hidden = true; $('#clanSelect').hidden = true;
+  main().innerHTML = '<p class="muted">Cargando…</p>';
+  try {
+    const clans = (await state.store.listPublicClans()).sort((a, b) => a.name.localeCompare(b.name));
+    main().innerHTML = `<p><a href="${esc(location.pathname)}">← Ir a la app</a></p>` + (clans.map(c => `<div class="card tablewrap"><h2>${esc(c.name)}</h2>
+      <p class="muted">${esc(c.season)} · actualizado ${esc(c.lastDate)} · ${c.playerCount} jugadores</p>
+      <table><thead><tr><th class="l">#</th><th class="l">Jugador</th><th>Rango</th><th>WR ataque</th><th>WR defensa</th><th>Participación</th></tr></thead><tbody>
+      ${(c.ranking || []).map((r, i) => `<tr><td class="l">${i + 1}</td><td class="l">${esc(r.name)}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td>
+        <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${pct(r.participation)}</td></tr>`).join('')}
+      </tbody></table></div>`).join('') || '<div class="card">Ningún clan ha publicado su ranking todavía.</div>');
+  } catch (e) { main().innerHTML = `<div class="card err-msg">${esc(e.message)}</div>`; }
+}
 
 boot().catch(err => { console.error(err); main().innerHTML = `<div class="card err-msg">Error al iniciar: ${esc(err.message)}</div>`; });
