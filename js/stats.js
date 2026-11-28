@@ -49,6 +49,17 @@ export function defaultWeeks(weekNo, prev) {
   return Math.max(0, (weekNo ?? 1) - (prev?.weekNo ?? 0));
 }
 
+/**
+ * Semanas activas sugeridas para un jugador que no estaba en el registro anterior (o en la línea base).
+ * Si hizo muy pocos ataques frente al intervalo (<= la mitad de las fichas), se asume que entró hace poco:
+ * semanas = ceil(ataques / fichas por semana), como mínimo 1. Si no, cuenta el intervalo completo.
+ */
+export function suggestWeeks(totalAttacks, intervalWeeks, perWeek = PER_WEEK) {
+  const interval = Math.max(1, intervalWeeks);
+  if (totalAttacks <= perWeek * Math.floor(interval / 2)) return Math.min(interval, Math.max(1, Math.ceil(totalAttacks / perWeek)));
+  return interval;
+}
+
 /** Estimación de la semana de la temporada al cargar el primer snapshot: ataques máximos / fichas por semana. */
 export function guessWeekNo(maxAttacks, perWeek = PER_WEEK) {
   return Math.max(1, Math.ceil((maxAttacks || 0) / perWeek));
