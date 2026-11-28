@@ -1,0 +1,459 @@
+import { createStore } from './store.js';
+import { mergeRows, normalizeName } from './parser.js';
+import { matchPlayer, similarity } from './match.js';
+import { KEYS, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot } from './stats.js';
+
+// ---------- utilidades de UI ----------
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = v => v == null ? '–' : (v * 100).toFixed(1).replace('.', ',') + '%';
+const main = () => $('#main');
+function heat(v) { // rojo -> blanco -> verde, como la planilla
+  if (v == null) return '';
+  const t = Math.max(0, Math.min(1, v));
+  const [r, g, b] = t < 0.5 ? [229, 83 + (t * 2) * 120, 75 + (t * 2) * 80] : [229 - (t - 0.5) * 2 * 166, 203 - (t - 0.5) * 2 * 18, 155 - (t - 0.5) * 2 * 75];
+  return `background:rgba(${r | 0},${g | 0},${b | 0},.35)`;
+}
+const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
+
+// ---------- estado ----------
+const state = { store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'upload', review: null };
+
+async function boot() {
+  state.store = await createStore();
+  $('#mode').textContent = state.store.mode === 'local' ? 'Modo local (sin Firebase)' : '';
+  state.store.onAuth(async user => {
+    state.user = user;
+    renderAuth();
+    if (!user) return renderLogin();
+    await loadClans();
+  });
+  $('#tabs').addEventListener('click', e => {
+    const t = e.target.closest('button[data-tab]'); if (!t) return;
+    state.tab = t.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b === t));
+    render();
+  });
+  $('#clanSelect').addEventListener('change', e => e.target.value === '__new' ? renderNoClan() : openClan(e.target.value));
+}
+
+function renderAuth() {
+  const b = $('#btnAuth');
+  if (state.store.mode === 'local') { b.hidden = true; return; }
+  b.hidden = false;
+  $('#user').textContent = state.user ? (state.user.displayName || state.user.email) : '';
+  b.textContent = state.user ? 'Salir' : 'Entrar';
+  b.onclick = () => state.user ? state.store.signOut() : state.store.signIn();
+}
+
+function renderLogin() {
+  $('#tabs').hidden = true; $('#clanSelect').hidden = true;
+  main().innerHTML = `<div class="card"><h2>Bienvenido</h2><p>Entra con tu cuenta de Google para ver o administrar tu clan.</p>
+    <button class="primary" id="login">Entrar con Google</button></div>`;
+  $('#login').onclick = () => state.store.signIn().catch(err => alert(err.message));
+}
+
+async function loadClans() {
+  state.clans = await state.store.myClans();
+  const join = new URLSearchParams(location.search).get('join');
+  if (join && !state.clans.some(c => c.id === join)) return renderNoClan(join);
+  const sel = $('#clanSelect');
+  sel.innerHTML = state.clans.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('') + '<option value="__new">+ Crear o unirse…</option>';
+  sel.hidden = !state.clans.length;
+  const last = localStorage.getItem('gwt.clan');
+  const pick = state.clans.find(c => c.id === (join || last)) || state.clans[0];
+  if (!pick) return renderNoClan();
+  sel.value = pick.id;
+  await openClan(pick.id);
+}
+
+function renderNoClan(code = '') {
+  $('#tabs').hidden = true;
+  main().innerHTML = `<div class="grid2">
+    <div class="card"><h2>Crear clan</h2><p class="muted">Serás el dueño y podrás invitar a otros.</p>
+      <div class="row"><input id="newName" placeholder="Nombre del clan" maxlength="60"><button class="primary" id="create">Crear</button></div></div>
+    <div class="card"><h2>Unirme a un clan</h2><p class="muted">Pega el código que te pasó el dueño. Quedarás pendiente hasta que te acepte.</p>
+      <div class="row"><input id="code" placeholder="Código del clan" value="${esc(code)}"><button id="join">Solicitar</button></div>
+      <p id="joinMsg"></p></div></div>`;
+  $('#create').onclick = async () => {
+    const n = $('#newName').value.trim(); if (!n) return;
+    const id = await state.store.createClan(n);
+    localStorage.setItem('gwt.clan', id);
+    await loadClans();
+  };
+  $('#join').onclick = async () => {
+    try {
+      await state.store.joinClan($('#code').value.trim());
+      history.replaceState(null, '', location.pathname);
+      $('#joinMsg').textContent = 'Solicitud enviada. Avisa al dueño del clan para que te acepte.';
+    } catch (e) { $('#joinMsg').innerHTML = `<span class="err-msg">${esc(e.message)}</span>`; }
+  };
+}
+
+async function openClan(id) {
+  localStorage.setItem('gwt.clan', id);
+  state.clan = await state.store.getClan(id);
+  if (!['owner', 'editor', 'viewer'].includes(state.clan?.role)) {
+    $('#tabs').hidden = true;
+    main().innerHTML = `<div class="card"><h2>${esc(state.clan?.name || 'Clan')}</h2><p>Tu solicitud está pendiente. El dueño del clan debe aceptarte en la pestaña <b>Clan</b>.</p></div>`;
+    return;
+  }
+  await reloadData();
+  $('#tabs').hidden = false;
+  document.querySelector('#tabs [data-tab=upload]').hidden = !canEdit();
+  if (!canEdit() && state.tab === 'upload') state.tab = 'season';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+  render();
+}
+
+async function reloadData() {
+  const [players, snapshots] = await Promise.all([state.store.listPlayers(state.clan.id), state.store.listSnapshots(state.clan.id)]);
+  state.players = players;
+  state.snapshots = sortSnapshots(snapshots);
+}
+const canEdit = () => ['owner', 'editor'].includes(state.clan?.role);
+const isOwner = () => state.clan?.role === 'owner';
+const playerMap = () => Object.fromEntries(state.players.map(p => [p.id, p]));
+const latestSnap = () => state.snapshots[state.snapshots.length - 1] || null;
+
+function render() {
+  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan })[state.tab]();
+}
+
+// ---------- Cargar capturas ----------
+function renderUpload() {
+  if (state.review) return renderReview();
+  main().innerHTML = `<div class="card">
+    <h2>Cargar capturas de "Current Season"</h2>
+    <p class="muted">En el juego: Guild War → registro → pestaña <b>Current Season</b>. Toma capturas haciendo scroll hasta ver a todos (no importa si se repiten jugadores entre fotos). También puedes pegar con Ctrl+V.</p>
+    <label class="drop" id="drop">Arrastra aquí las imágenes o haz clic para elegirlas
+      <input type="file" id="file" accept="image/*" multiple hidden></label>
+    <div class="files" id="files"></div>
+    <div class="row" style="margin-top:12px"><button class="primary" id="go" disabled>Leer capturas</button><span id="status" class="muted"></span></div>
+  </div>`;
+  const files = [];
+  const add = list => { for (const f of list) if (f.type.startsWith('image/')) files.push(f); show(); };
+  const show = () => {
+    $('#files').innerHTML = files.map((f, i) => `<span class="f" id="f${i}">${esc(f.name || 'pegada ' + (i + 1))}</span>`).join('');
+    $('#go').disabled = !files.length;
+  };
+  const drop = $('#drop');
+  $('#file').onchange = e => add(e.target.files);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); add(e.dataTransfer.files); };
+  document.onpaste = e => { if (state.tab === 'upload' && !state.review) add([...e.clipboardData.files]); };
+  $('#go').onclick = async () => {
+    $('#go').disabled = true;
+    const { readScreenshot } = await import('./ocr.js');
+    const lists = [], warnings = [];
+    for (let i = 0; i < files.length; i++) {
+      const el = $('#f' + i);
+      const st = m => { $('#status').textContent = `Imagen ${i + 1}/${files.length}: ${m}`; };
+      try {
+        el.textContent += ' · leyendo…';
+        const r = await readScreenshot(files[i], st);
+        el.textContent = `${files[i].name || 'pegada'} · ${r.rows.length} jugadores`;
+        lists.push(r.rows);
+        r.warnings.forEach(w => warnings.push(`${files[i].name}: ${w}`));
+      } catch (err) {
+        console.error(err);
+        el.innerHTML += ` <span class="err-msg">error: ${esc(err.message)}</span>`;
+      }
+    }
+    $('#status').textContent = '';
+    buildReview(lists, warnings);
+    renderReview();
+  };
+}
+
+function buildReview(lists, warnings) {
+  const players = state.players;
+  // emparejar cada lectura con un jugador conocido, y unir duplicados entre capturas
+  for (const list of lists) for (const r of list) r.match = matchPlayer(r.name, players);
+  let rows = mergeRows(lists, r => r.match.player ? 'p:' + r.match.player.id : 'n:' + normalizeName(r.name));
+  // nombres nuevos casi iguales con los mismos números = misma persona leída distinto
+  const out = [];
+  for (const r of rows) {
+    const dup = out.find(o => !o.match.player && !r.match.player && similarity(o.name, r.name) >= 0.6 && KEYS.every(k => val(o, k) === val(r, k)));
+    if (dup) { dup.seen = (dup.seen || 1) + 1; continue; }
+    out.push(r);
+  }
+  const last = latestSnap();
+  const settings = state.clan.settings || {};
+  const items = out.map(r => ({
+    thumb: r.thumb, ocrName: r.name, name: r.match.player?.name || r.name,
+    playerId: r.match.player?.id || '', score: r.match.score, exact: r.match.exact,
+    rank: r.rank, seen: r.seen || 1, ocrIssues: r.issues,
+    ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l,
+  }));
+  // ¿temporada nueva? si la mayoría de los conocidos bajan respecto del último snapshot
+  let season = last?.season || 'Temporada 1', newSeason = false;
+  if (last) {
+    const known = items.filter(i => last.entries[i.playerId]);
+    const drops = known.filter(i => KEYS.some(k => (i[k] ?? 0) < (last.entries[i.playerId][k] ?? 0)));
+    if (known.length && drops.length / known.length > 0.5) { newSeason = true; season = nextSeasonName(last.season); }
+  }
+  const maxAtk = Math.max(0, ...items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)));
+  const sameSeasonPrev = last && !newSeason;
+  state.review = {
+    items, warnings, newSeason,
+    date: lastSaturday(), season,
+    possibleAttacks: sameSeasonPrev ? (settings.attacksPerWeek ?? 9) : maxAtk,
+  };
+}
+const val = (r, k) => ({ ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l })[k];
+function nextSeasonName(s) { const m = String(s).match(/^(.*?)(\d+)\s*$/); return m ? m[1] + (+m[2] + 1) : s + ' 2'; }
+
+function prevSnapForReview() {
+  const R = state.review;
+  return previousSnapshot(state.snapshots, { date: R.date, season: R.season });
+}
+
+function reviewIssues(it, prev) {
+  const iss = [];
+  for (const t of it.ocrIssues || []) iss.push(['warn', t]);
+  if (!it.playerId) iss.push(['warn', 'Jugador nuevo']);
+  else if (!it.exact) iss.push(['warn', `Parecido a ${playerMap()[it.playerId]?.name} (${Math.round(it.score * 100)}%)`]);
+  if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
+  const p = prev?.entries?.[it.playerId];
+  if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
+  if ((it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) > (state.review.possibleAttacks || Infinity) * 20) iss.push(['bad', 'Número fuera de rango']);
+  if (it.seen > 1) iss.push(['ok', `En ${it.seen} capturas`]);
+  return iss;
+}
+
+function renderReview() {
+  const R = state.review;
+  const prev = prevSnapForReview();
+  const pm = playerMap();
+  const opts = sel => `<option value="">➕ Nuevo jugador</option>` + [...state.players].sort((a, b) => a.name.localeCompare(b.name))
+    .map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  const present = new Set(R.items.map(i => i.playerId).filter(Boolean));
+  const missing = prev ? Object.keys(prev.entries).filter(pid => !present.has(pid)).map(pid => pm[pid]?.name || prev.entries[pid].name) : [];
+  const rows = R.items.map((it, i) => {
+    const iss = reviewIssues(it, prev);
+    const p = prev?.entries?.[it.playerId];
+    const cls = iss.some(x => x[0] === 'bad') ? 'err' : iss.some(x => x[0] === 'warn') ? 'flag' : '';
+    const num = k => `<td><input type="number" min="0" data-i="${i}" data-k="${k}" value="${it[k] ?? ''}">` +
+      (p ? `<span class="prev">antes ${p[k] ?? 0} · Δ ${(it[k] ?? 0) - (p[k] ?? 0)}</span>` : '') + `</td>`;
+    return `<tr class="${cls}">
+      <td class="l">${it.thumb ? `<img class="thumb" src="${it.thumb}" alt="">` : ''}</td>
+      <td class="l"><input class="name" data-i="${i}" data-k="name" value="${esc(it.name)}"><span class="prev">OCR: ${esc(it.ocrName)}</span></td>
+      <td class="l"><select data-i="${i}" data-k="playerId">${opts(it.playerId)}</select></td>
+      <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
+      ${KEYS.map(num).join('')}
+      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</td>
+      <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
+  }).join('');
+  main().innerHTML = `<div class="card">
+    <h2>Revisar antes de guardar</h2>
+    ${R.warnings.map(w => `<p class="err-msg">${esc(w)}</p>`).join('')}
+    ${R.newSeason ? `<p class="badge warn">La mayoría de los números bajaron: parece una temporada nueva.</p>` : ''}
+    <div class="row">
+      <label class="f">Fecha (sábado)<input type="date" id="rDate" value="${esc(R.date)}"></label>
+      <label class="f">Temporada<input id="rSeason" value="${esc(R.season)}" maxlength="40"></label>
+      <label class="f">Ataques posibles en el periodo<input type="number" id="rPoss" value="${R.possibleAttacks}" style="width:90px"></label>
+      <span class="muted">Comparando con: ${prev ? esc(prev.date) : 'nada (primer registro de la temporada)'}</span>
+    </div>
+    ${missing.length ? `<p class="badge warn">No aparecen en estas capturas: ${missing.map(esc).join(', ')}</p>` : ''}
+  </div>
+  <div class="card tablewrap"><table>
+    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th>
+      <th colspan="3" class="grp">Ataque W / D / L</th><th colspan="3" class="grp">Defensa W / D / L</th><th class="l">Revisar</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+  <div class="row"><button class="primary" id="save">Guardar ${R.items.length} jugadores</button><button id="cancel">Descartar</button><span id="saveMsg"></span></div>`;
+
+  main().onchange = e => {
+    const t = e.target;
+    if (t.id === 'rDate') { R.date = t.value; return renderReview(); }
+    if (t.id === 'rSeason') { R.season = t.value.trim(); return renderReview(); }
+    if (t.id === 'rPoss') { R.possibleAttacks = +t.value || 0; return; }
+    if (t.dataset.i == null) return;
+    const it = R.items[+t.dataset.i], k = t.dataset.k;
+    if (k === 'name') it.name = t.value.trim();
+    else if (k === 'playerId') { it.playerId = t.value; it.exact = true; if (t.value) it.name = playerMap()[t.value].name; }
+    else it[k] = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
+    renderReview();
+  };
+  main().onclick = e => {
+    const d = e.target.closest('[data-del]');
+    if (d) { R.items.splice(+d.dataset.del, 1); renderReview(); }
+  };
+  $('#cancel').onclick = () => { state.review = null; main().onchange = main().onclick = null; renderUpload(); };
+  $('#save').onclick = saveReview;
+}
+
+async function saveReview() {
+  const R = state.review;
+  const msg = $('#saveMsg');
+  if (R.items.some(it => KEYS.some(k => it[k] == null))) { msg.innerHTML = '<span class="err-msg">Completa los números que faltan.</span>'; return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(R.date) || !R.season) { msg.innerHTML = '<span class="err-msg">Revisa fecha y temporada.</span>'; return; }
+  const ids = R.items.map(i => i.playerId).filter(Boolean);
+  if (new Set(ids).size !== ids.length) { msg.innerHTML = '<span class="err-msg">Hay dos filas asignadas al mismo jugador.</span>'; return; }
+  if (state.snapshots.some(s => s.date === R.date) && !confirm(`Ya existe un registro del ${R.date}. ¿Reemplazarlo?`)) return;
+  $('#save').disabled = true; msg.textContent = 'Guardando…';
+  try {
+    const cid = state.clan.id, pm = playerMap();
+    const entries = {};
+    for (const it of R.items) {
+      let pid = it.playerId;
+      if (!pid) pid = await state.store.savePlayer(cid, { name: it.name, aliases: [] });
+      else {
+        const p = pm[pid];
+        // recordar la lectura OCR como alias para emparejar mejor la próxima vez
+        const known = [p.name, ...(p.aliases || [])].map(normalizeName);
+        const extra = [it.ocrName, it.name].filter(n => n && !known.includes(normalizeName(n)));
+        if (extra.length || it.name !== p.name)
+          await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
+      }
+      entries[pid] = { name: it.name, rank: it.rank ?? null, ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
+    }
+    await state.store.saveSnapshot(cid, { date: R.date, season: R.season, possibleAttacks: R.possibleAttacks | 0, entries });
+    state.review = null; main().onchange = main().onclick = null;
+    await reloadData();
+    state.tab = 'weeks';
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === 'weeks'));
+    render();
+  } catch (e) {
+    console.error(e); msg.innerHTML = `<span class="err-msg">${esc(e.message)}</span>`; $('#save').disabled = false;
+  }
+}
+
+// ---------- Tablas (temporada / semana) ----------
+let sortBy = { key: 'atkWr', dir: -1 };
+function statsTable(rows, { flags = false } = {}) {
+  const cols = [['name', 'Jugador', 'l'], ['rank', 'Rango'], ['ow', 'W'], ['od', 'D'], ['ol', 'L'], ['undone', 'No hechos'],
+    ['dw', 'W'], ['dd', 'D'], ['dl', 'L'], ['atkWr', 'WR ataque'], ['defWr', 'WR defensa'], ['atk', 'Ataques'], ['participation', 'Participación']];
+  const s = [...rows].sort((a, b) => {
+    const x = a[sortBy.key], y = b[sortBy.key];
+    return (typeof x === 'string' ? x.localeCompare(y) : (x ?? -1) - (y ?? -1)) * sortBy.dir || (b.atk - a.atk);
+  });
+  const worst = worstPlayer(rows);
+  return `<div class="tablewrap"><table class="stats">
+    <thead><tr><th></th><th></th><th colspan="4" class="grp">Ataques</th><th colspan="3" class="grp">Defensas</th><th colspan="4"></th>${flags ? '<th></th>' : ''}</tr>
+    <tr>${cols.map(([k, t, c]) => `<th class="${c || ''}" data-sort="${k}">${t}${sortBy.key === k ? (sortBy.dir < 0 ? ' ▼' : ' ▲') : ''}</th>`).join('')}${flags ? '<th></th>' : ''}</tr></thead>
+    <tbody>${s.map(r => `<tr class="${r === worst ? 'worst' : ''}">
+      <td class="l">${esc(r.name)}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td>
+      <td>${r.ow}</td><td>${r.od}</td><td>${r.ol}</td><td>${r.undone}</td><td>${r.dw}</td><td>${r.dd}</td><td>${r.dl}</td>
+      <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.atk}</td>
+      <td style="${heat(r.participation)}">${pct(r.participation)}</td>
+      ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : 'warn'}">${f === 'baja' ? 'Número bajó' : 'Nuevo'}</span>`).join('')}</td>` : ''}
+    </tr>`).join('')}</tbody></table></div>`;
+}
+function worstCard(rows, title) {
+  const w = worstPlayer(rows);
+  if (!w) return '';
+  return `<div class="card worst"><b>${title}:</b> ${esc(w.name)} · ${w.rank != null ? 'S.Rank.' + w.rank : ''} ·
+    ataque ${w.ow}/${w.od}/${w.ol} (${w.undone} no hechos) · defensa ${w.dw}/${w.dd}/${w.dl} · winrate ${pct(w.atkWr)}</div>`;
+}
+function bindSort(rerender) {
+  main().querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
+    const k = th.dataset.sort;
+    sortBy = { key: k, dir: sortBy.key === k ? -sortBy.dir : (k === 'name' ? 1 : -1) };
+    rerender();
+  });
+}
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv' }));
+  a.download = name; a.click();
+}
+const empty = () => `<div class="card"><p>Aún no hay registros. ${canEdit() ? 'Ve a <b>Cargar capturas</b>.' : ''}</p></div>`;
+
+let seasonSel = null;
+function renderSeason() {
+  if (!state.snapshots.length) { main().innerHTML = empty(); return; }
+  const seasons = [...new Set(state.snapshots.map(s => s.season))];
+  if (!seasons.includes(seasonSel)) seasonSel = latestSnap().season;
+  const rows = seasonTable(state.snapshots, seasonSel, playerMap());
+  const snaps = state.snapshots.filter(s => s.season === seasonSel);
+  main().innerHTML = `<div class="card row">
+      <label class="f">Temporada<select id="season">${seasons.map(s => `<option ${s === seasonSel ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+      <span class="muted">Acumulado al ${esc(snaps[snaps.length - 1].date)} · ${snaps.length} semana(s) · ${rows.length} jugadores</span>
+      <span class="spacer"></span><button id="csv">Exportar CSV</button></div>
+    ${worstCard(rows, 'El más malo de la temporada')}
+    <div class="card">${statsTable(rows)}</div>`;
+  $('#season').onchange = e => { seasonSel = e.target.value; renderSeason(); };
+  $('#csv').onclick = () => download(`gw-${seasonSel}.csv`, toCsv(rows));
+  bindSort(renderSeason);
+}
+
+let weekSel = null;
+function renderWeeks() {
+  if (!state.snapshots.length) { main().innerHTML = empty(); return; }
+  const snap = state.snapshots.find(s => s.date === weekSel) || latestSnap();
+  weekSel = snap.date;
+  const prev = previousSnapshot(state.snapshots, snap);
+  const rows = weekTable(state.snapshots, snap, playerMap());
+  main().innerHTML = `<div class="card row">
+      <label class="f">Semana<select id="week">${[...state.snapshots].reverse().map(s => `<option value="${esc(s.date)}" ${s.date === weekSel ? 'selected' : ''}>${esc(s.date)} · ${esc(s.season)}</option>`).join('')}</select></label>
+      <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}` : 'Primer registro de la temporada: se muestra el acumulado'} · ${snap.possibleAttacks} ataques posibles</span>
+      <span class="spacer"></span><button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
+    ${worstCard(rows, 'El más malo de la semana')}
+    <div class="card">${statsTable(rows, { flags: true })}</div>`;
+  $('#week').onchange = e => { weekSel = e.target.value; renderWeeks(); };
+  $('#csv').onclick = () => download(`gw-semana-${weekSel}.csv`, toCsv(rows));
+  if ($('#del')) $('#del').onclick = async () => {
+    if (!confirm(`¿Borrar el registro del ${weekSel}?`)) return;
+    await state.store.deleteSnapshot(state.clan.id, weekSel); await reloadData(); weekSel = null; renderWeeks();
+  };
+  bindSort(renderWeeks);
+}
+
+// ---------- Jugadores ----------
+function renderPlayers() {
+  const last = latestSnap();
+  const ps = [...state.players].sort((a, b) => a.name.localeCompare(b.name));
+  main().innerHTML = `<div class="card tablewrap"><h2>Jugadores (${ps.length})</h2>
+    <p class="muted">Los alias son lecturas del OCR que se reconocen como el mismo jugador. Si alguien cambia de nombre, edítalo aquí y el historial se mantiene.</p>
+    <table><thead><tr><th class="l">Nombre</th><th class="l">Alias</th><th class="l">En el último registro</th><th>Activo</th></tr></thead>
+    <tbody>${ps.map(p => `<tr>
+      <td class="l">${canEdit() ? `<input class="name" data-id="${esc(p.id)}" data-k="name" value="${esc(p.name)}">` : esc(p.name)}</td>
+      <td class="l">${canEdit() ? `<input data-id="${esc(p.id)}" data-k="aliases" value="${esc((p.aliases || []).join(', '))}" style="width:260px">` : esc((p.aliases || []).join(', '))}</td>
+      <td class="l">${last?.entries?.[p.id] ? '✓' : '<span class="muted">no</span>'}</td>
+      <td><input type="checkbox" data-id="${esc(p.id)}" data-k="active" ${p.active !== false ? 'checked' : ''} ${canEdit() ? '' : 'disabled'}></td></tr>`).join('')}
+    </tbody></table></div>`;
+  main().onchange = async e => {
+    const t = e.target, id = t.dataset.id; if (!id) return;
+    const p = state.players.find(x => x.id === id);
+    if (t.dataset.k === 'name') p.name = t.value.trim() || p.name;
+    if (t.dataset.k === 'aliases') p.aliases = t.value.split(',').map(s => s.trim()).filter(Boolean).slice(0, 20);
+    if (t.dataset.k === 'active') p.active = t.checked;
+    await state.store.savePlayer(state.clan.id, p);
+  };
+}
+
+// ---------- Clan ----------
+async function renderClan() {
+  const c = state.clan;
+  const link = `${location.origin}${location.pathname}?join=${encodeURIComponent(c.id)}`;
+  const members = state.store.mode === 'firebase' && isMember() ? await state.store.listMembers(c.id) : [];
+  const roleNames = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pending: 'Pendiente' };
+  main().onchange = null;
+  main().innerHTML = `<div class="grid2">
+    <div class="card"><h2>${esc(c.name)}</h2>
+      ${state.store.mode === 'firebase' ? `<p>Código para invitar: <code>${esc(c.id)}</code></p>
+      <p>Link de invitación: <code style="word-break:break-all">${esc(link)}</code> <button id="copy">Copiar</button></p>` : '<p class="muted">En modo local no se puede compartir. Configura Firebase para usarlo con tu clan.</p>'}
+      <p>Tu rol: <b>${roleNames[c.role] || c.role}</b></p></div>
+    <div class="card"><h2>Ajustes</h2>
+      <label class="f">Ataques posibles por semana (por jugador)<input type="number" id="apw" value="${c.settings?.attacksPerWeek ?? 9}" ${isOwner() ? '' : 'disabled'} style="width:90px"></label>
+      <p class="muted">Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.</p></div>
+  </div>
+  ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nombre</th><th class="l">Email</th><th class="l">Rol</th><th></th></tr></thead><tbody>
+    ${members.sort((a, b) => (a.role === 'pending' ? -1 : 0) - (b.role === 'pending' ? -1 : 0)).map(m => `<tr>
+      <td class="l">${esc(m.displayName)}</td><td class="l">${esc(m.email)}</td>
+      <td class="l">${isOwner() && m.role !== 'owner' ? `<select data-uid="${esc(m.uid)}">${['pending', 'viewer', 'editor'].map(r => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${roleNames[r]}</option>`).join('')}</select>` : roleNames[m.role]}</td>
+      <td>${isOwner() && m.role !== 'owner' ? `<button class="danger" data-kick="${esc(m.uid)}">Quitar</button>` : ''}</td></tr>`).join('')}
+  </tbody></table></div>` : ''}`;
+  if ($('#copy')) $('#copy').onclick = () => navigator.clipboard.writeText(link);
+  $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
+  main().querySelectorAll('select[data-uid]').forEach(s => s.onchange = () => state.store.setMemberRole(c.id, s.dataset.uid, s.value));
+  main().querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
+    if (!confirm('¿Quitar a este miembro del clan?')) return;
+    await state.store.removeMember(c.id, b.dataset.kick); renderClan();
+  });
+}
+const isMember = () => ['owner', 'editor', 'viewer'].includes(state.clan?.role);
+
+boot().catch(err => { console.error(err); main().innerHTML = `<div class="card err-msg">Error al iniciar: ${esc(err.message)}</div>`; });

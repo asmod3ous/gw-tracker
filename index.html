@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GW Tracker · Epic Seven Guild War</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>GW Tracker</h1>
+    <select id="clanSelect" hidden></select>
+    <span id="mode" class="muted"></span>
+    <span class="spacer"></span>
+    <span id="user" class="muted"></span>
+    <button id="btnAuth" hidden></button>
+  </header>
+  <nav id="tabs" hidden>
+    <button data-tab="upload" class="active">Cargar capturas</button>
+    <button data-tab="season">Temporada</button>
+    <button data-tab="weeks">Semanas</button>
+    <button data-tab="players">Jugadores</button>
+    <button data-tab="clan">Clan</button>
+  </nav>
+  <main id="main"><p class="muted">Cargando…</p></main>
+  <footer class="muted">El OCR corre en tu navegador: las imágenes no se suben a ningún servidor.</footer>
+</body>
+</html>

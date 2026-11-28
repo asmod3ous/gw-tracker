@@ -1,0 +1,135 @@
+// Capa de datos. Misma interfaz para Firestore y para el modo local (localStorage).
+//
+// Modelo Firestore:
+//   users/{uid}/clans/{clanId}            -> {name, joinedAt}     (índice de clanes del usuario)
+//   clans/{clanId}                        -> {name, createdBy, createdAt, settings:{attacksPerWeek}}
+//   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, displayName, email, joinedAt}
+//   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
+//   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
+import { firebaseConfig } from './firebase-config.js';
+
+const SDK = 'https://www.gstatic.com/firebasejs/11.0.2';
+
+export async function createStore() {
+  return firebaseConfig ? new FirebaseStore().init() : new LocalStore().init();
+}
+
+const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+class LocalStore {
+  mode = 'local';
+  async init() {
+    this.db = JSON.parse(localStorage.getItem('gwt') || '{"clans":{}}');
+    this.user = { uid: 'local', displayName: 'Modo local' };
+    return this;
+  }
+  _save() { localStorage.setItem('gwt', JSON.stringify(this.db)); }
+  onAuth(cb) { cb(this.user); }
+  async signIn() {} async signOut() {}
+  async myClans() { return Object.entries(this.db.clans).map(([id, c]) => ({ id, name: c.name, role: 'owner' })); }
+  async createClan(name) {
+    const id = rid();
+    this.db.clans[id] = { name, settings: { attacksPerWeek: 9 }, players: {}, snapshots: {}, members: { local: { role: 'owner', displayName: 'Yo' } } };
+    this._save(); return id;
+  }
+  async joinClan() { throw new Error('En modo local no hay clanes compartidos.'); }
+  async getClan(id) { const c = this.db.clans[id]; return c && { id, name: c.name, settings: c.settings, role: 'owner' }; }
+  async updateClanSettings(id, settings) { this.db.clans[id].settings = settings; this._save(); }
+  async listMembers(id) { return Object.entries(this.db.clans[id].members).map(([uid, m]) => ({ uid, ...m })); }
+  async setMemberRole() {} async removeMember() {}
+  async listPlayers(id) { return Object.entries(this.db.clans[id].players).map(([pid, p]) => ({ id: pid, ...p })); }
+  async savePlayer(id, p) {
+    const pid = p.id || rid(); const { id: _, ...data } = p;
+    this.db.clans[id].players[pid] = { aliases: [], active: true, ...data }; this._save(); return pid;
+  }
+  async listSnapshots(id) { return Object.values(this.db.clans[id].snapshots); }
+  async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
+  async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
+}
+
+class FirebaseStore {
+  mode = 'firebase';
+  async init() {
+    const [{ initializeApp }, auth, fs] = await Promise.all([
+      import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-auth.js`), import(`${SDK}/firebase-firestore.js`),
+    ]);
+    this.A = auth; this.F = fs;
+    const app = initializeApp(firebaseConfig);
+    this.auth = auth.getAuth(app);
+    this.db = fs.getFirestore(app);
+    return this;
+  }
+  get uid() { return this.auth.currentUser?.uid; }
+  onAuth(cb) { this.A.onAuthStateChanged(this.auth, cb); }
+  signIn() { return this.A.signInWithPopup(this.auth, new this.A.GoogleAuthProvider()); }
+  signOut() { return this.A.signOut(this.auth); }
+  _d(...p) { return this.F.doc(this.db, ...p); }
+  _c(...p) { return this.F.collection(this.db, ...p); }
+
+  async myClans() {
+    const { getDocs, getDoc } = this.F;
+    const snap = await getDocs(this._c('users', this.uid, 'clans'));
+    const out = [];
+    for (const d of snap.docs) {
+      const m = await getDoc(this._d('clans', d.id, 'members', this.uid)).catch(() => null);
+      if (m?.exists()) out.push({ id: d.id, name: d.data().name, role: m.data().role });
+    }
+    return out;
+  }
+  async createClan(name) {
+    const { writeBatch, serverTimestamp } = this.F;
+    const ref = this.F.doc(this._c('clans'));
+    const u = this.auth.currentUser;
+    const b = writeBatch(this.db);
+    b.set(ref, { name, createdBy: u.uid, createdAt: serverTimestamp(), settings: { attacksPerWeek: 9 } });
+    b.set(this._d('clans', ref.id, 'members', u.uid), { role: 'owner', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
+    b.set(this._d('users', u.uid, 'clans', ref.id), { name, joinedAt: serverTimestamp() });
+    await b.commit();
+    return ref.id;
+  }
+  /** Pide unirse: queda "pending" hasta que el dueño lo acepte. */
+  async joinClan(clanId) {
+    const { getDoc, writeBatch, serverTimestamp } = this.F;
+    const c = await getDoc(this._d('clans', clanId));
+    if (!c.exists()) throw new Error('No existe un clan con ese código.');
+    const u = this.auth.currentUser;
+    const mine = await getDoc(this._d('clans', clanId, 'members', u.uid));
+    const b = writeBatch(this.db);
+    if (!mine.exists()) b.set(this._d('clans', clanId, 'members', u.uid), { role: 'pending', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
+    b.set(this._d('users', u.uid, 'clans', clanId), { name: c.data().name, joinedAt: serverTimestamp() });
+    await b.commit();
+  }
+  async getClan(id) {
+    const { getDoc } = this.F;
+    const [c, m] = await Promise.all([getDoc(this._d('clans', id)), getDoc(this._d('clans', id, 'members', this.uid))]);
+    return c.exists() ? { id, ...c.data(), role: m.exists() ? m.data().role : null } : null;
+  }
+  updateClanSettings(id, settings) { return this.F.updateDoc(this._d('clans', id), { settings }); }
+  async listMembers(id) {
+    const s = await this.F.getDocs(this._c('clans', id, 'members'));
+    return s.docs.map(d => ({ uid: d.id, ...d.data() }));
+  }
+  setMemberRole(id, uid, role) { return this.F.updateDoc(this._d('clans', id, 'members', uid), { role }); }
+  removeMember(id, uid) { return this.F.deleteDoc(this._d('clans', id, 'members', uid)); }
+  async listPlayers(id) {
+    const s = await this.F.getDocs(this._c('clans', id, 'players'));
+    return s.docs.map(d => ({ id: d.id, ...d.data() }));
+  }
+  async savePlayer(id, p) {
+    const { setDoc, doc, serverTimestamp } = this.F;
+    const ref = p.id ? this._d('clans', id, 'players', p.id) : doc(this._c('clans', id, 'players'));
+    const data = { name: p.name, aliases: p.aliases || [], active: p.active !== false };
+    if (!p.id) data.createdAt = serverTimestamp();
+    await setDoc(ref, data, { merge: true });
+    return ref.id;
+  }
+  async listSnapshots(id) {
+    const s = await this.F.getDocs(this._c('clans', id, 'snapshots'));
+    return s.docs.map(d => d.data());
+  }
+  saveSnapshot(id, snap) {
+    const { setDoc, serverTimestamp } = this.F;
+    return setDoc(this._d('clans', id, 'snapshots', snap.date), { ...snap, createdBy: this.uid, updatedAt: serverTimestamp() });
+  }
+  deleteSnapshot(id, date) { return this.F.deleteDoc(this._d('clans', id, 'snapshots', date)); }
+}

@@ -1,0 +1,20 @@
+# GW Tracker
+
+Tracker de Guild War de Epic Seven. Subes las capturas de **Logs of all the wars → Current Season**, el OCR corre en tu navegador (Tesseract.js), revisas lo leído y se guarda un snapshot semanal en Firebase. Las tablas muestran el diferencial de cada semana y el acumulado de la temporada.
+
+App estática: se publica tal cual en GitHub Pages (Settings → Pages → Deploy from branch → `main` / root).
+
+## Probar sin Firebase
+Abre `index.html` desde un servidor estático (`python3 -m http.server`). Con `js/firebase-config.js` en `null` funciona en modo local (datos en el navegador).
+
+## Configurar Firebase
+1. Crea un proyecto en Firebase, activa **Authentication → Google** y **Firestore**.
+2. En Authentication → Settings → Authorized domains agrega `asmod3ous.github.io`.
+3. Pega la config web en `js/firebase-config.js` (las claves del cliente son públicas).
+4. Publica las reglas: `firebase deploy --only firestore:rules` (archivo `firestore.rules`).
+
+## Modelo
+`clans/{id}` · `members/{uid}` (owner/editor/viewer/pending) · `players/{id}` · `snapshots/{fecha}` con acumulados por jugador. Diferencial semanal = snapshot − snapshot anterior de la misma temporada.
+
+## Prueba del OCR
+`cd test && npm i tesseract.js sharp` y `node ocr-sample.mjs sample-game.png` (necesita los traineddata `eng`/`kor` en `lang/`; ver el script).

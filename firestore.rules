@@ -1,0 +1,84 @@
+rules_version = '2';
+// Reglas por clan: solo los miembros aceptados leen; solo owner/editor escriben.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function memberPath(clanId) { return /databases/$(database)/documents/clans/$(clanId)/members/$(request.auth.uid); }
+    function role(clanId) {
+      return signedIn() && exists(memberPath(clanId)) ? get(memberPath(clanId)).data.role : null;
+    }
+    function isMember(clanId) { return role(clanId) in ['owner', 'editor', 'viewer']; }
+    function canEdit(clanId)  { return role(clanId) in ['owner', 'editor']; }
+    function isOwner(clanId)  { return role(clanId) == 'owner'; }
+    function str(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+    function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    // Índice de clanes de cada usuario (solo él lo ve y lo modifica).
+    match /users/{uid}/clans/{clanId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'joinedAt'])
+        && str(request.resource.data.name, 60);
+    }
+
+    match /clans/{clanId} {
+      // Cualquier usuario autenticado puede ver el nombre del clan (para unirse con el código).
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['name', 'createdBy', 'createdAt', 'settings'])
+        && request.resource.data.createdBy == request.auth.uid
+        && str(request.resource.data.name, 60)
+        && getAfter(memberPath(clanId)).data.role == 'owner';
+      allow update: if isOwner(clanId) && onlyChanged(['name', 'settings'])
+        && str(request.resource.data.name, 60);
+      allow delete: if false;
+
+      match /members/{uid} {
+        allow read: if isMember(clanId) || (signedIn() && request.auth.uid == uid);
+        // Alta propia: como "pending" en un clan existente, o como "owner" al crear el clan en el mismo batch.
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['role', 'displayName', 'email', 'joinedAt'])
+          && (
+            (request.resource.data.role == 'pending' && exists(/databases/$(database)/documents/clans/$(clanId)))
+            || (request.resource.data.role == 'owner'
+                && !exists(/databases/$(database)/documents/clans/$(clanId))
+                && getAfter(/databases/$(database)/documents/clans/$(clanId)).data.createdBy == uid)
+          );
+        // El dueño cambia roles de otros (nunca crea otro owner ni se modifica a sí mismo).
+        allow update: if isOwner(clanId) && uid != request.auth.uid
+          && onlyChanged(['role'])
+          && request.resource.data.role in ['editor', 'viewer', 'pending'];
+        // El dueño puede expulsar; cualquiera (menos el dueño) puede salirse.
+        allow delete: if (isOwner(clanId) && uid != request.auth.uid)
+          || (signedIn() && uid == request.auth.uid && resource.data.role != 'owner');
+      }
+
+      match /players/{playerId} {
+        allow read: if isMember(clanId);
+        allow create, update: if canEdit(clanId)
+          && request.resource.data.keys().hasOnly(['name', 'aliases', 'active', 'createdAt'])
+          && str(request.resource.data.name, 40)
+          && request.resource.data.aliases is list && request.resource.data.aliases.size() <= 20
+          && request.resource.data.active is bool;
+        allow delete: if isOwner(clanId);
+      }
+
+      match /snapshots/{date} {
+        allow read: if isMember(clanId);
+        allow create, update: if canEdit(clanId)
+          && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.keys().hasOnly(['date', 'season', 'possibleAttacks', 'entries', 'createdBy', 'updatedAt'])
+          && request.resource.data.date == date
+          && str(request.resource.data.season, 40)
+          && request.resource.data.possibleAttacks is int
+          && request.resource.data.possibleAttacks >= 0 && request.resource.data.possibleAttacks <= 500
+          && request.resource.data.entries is map
+          && request.resource.data.entries.size() <= 100
+          && request.resource.data.createdBy == request.auth.uid;
+        allow delete: if isOwner(clanId);
+      }
+    }
+  }
+}
