@@ -114,10 +114,12 @@ class FirebaseStore {
     if (!c.exists()) throw new Error('No existe un clan con ese código.');
     const u = this.auth.currentUser;
     const mine = await getDoc(this._d('clans', clanId, 'members', u.uid));
+    const open = c.data().settings?.openJoin === true;
     const b = writeBatch(this.db);
-    if (!mine.exists()) b.set(this._d('clans', clanId, 'members', u.uid), { role: 'pending', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
+    if (!mine.exists()) b.set(this._d('clans', clanId, 'members', u.uid), { role: open ? 'viewer' : 'pending', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
     b.set(this._d('users', u.uid, 'clans', clanId), { name: c.data().name, joinedAt: serverTimestamp() });
     await b.commit();
+    return mine.exists() ? mine.data().role : (open ? 'viewer' : 'pending');
   }
   async getClan(id) {
     const { getDoc } = this.F;

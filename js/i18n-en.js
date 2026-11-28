@@ -86,7 +86,10 @@ export const EN = {
   'No encontré jugadores en esta imagen.': 'No players found in this image.',
   'No encontré los encabezados Offense/Defense; uso posiciones aproximadas.': 'Could not find the Offense/Defense headers; using approximate positions.',
   'Leyendo diseño…': 'Reading layout…', 'No se pudo cargar el motor de OCR (¿sin conexión?)': 'Could not load the OCR engine (offline?)',
-  ' · leyendo…': ' · reading…', 'Temporada 1': 'Season 1', 'Español': 'Español', 'English': 'English',
+  ' · leyendo…': ' · reading…',
+  'Acceso abierto: quien entre con el link del clan queda como Lector sin necesitar aprobación': 'Open access: anyone who joins with the clan link becomes a Viewer without needing approval',
+  'Los lectores ven el dashboard y las tablas del clan, pero no pueden editar. Desmárcalo para volver a aprobar uno por uno.': 'Viewers see the clan dashboard and tables but cannot edit. Uncheck it to approve people one by one again.',
+  '. Cuando lo haga, verás el dashboard y las tablas de tu clan.': '. Once they do, you will see your clan dashboard and tables.', 'Temporada 1': 'Season 1', 'Español': 'Español', 'English': 'English',
 };
 
 const num = '([\\d.,]+%?)';

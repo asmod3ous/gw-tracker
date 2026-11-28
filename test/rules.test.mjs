@@ -18,6 +18,12 @@ await env.withSecurityRulesDisabled(async ctx => {
     await setDoc(doc(d, 'publicClans', c), { name: 'Clan ' + c, season: 'T1', lastDate: '2026-11-28', playerCount: 1, ranking: [], updatedAt: new Date() });
   }
 });
+await env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  await setDoc(doc(d, 'clans', 'O'), { name: 'Abierto', createdBy: 'ana', settings: { openJoin: true } });
+  await setDoc(doc(d, 'clans', 'O', 'members', 'ana'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans', 'O', 'snapshots', '2026-11-28'), snap('2026-11-28'));
+});
 const as = uid => env.authenticatedContext(uid).firestore();
 const anon = env.unauthenticatedContext().firestore();
 const ana = as('ana'), gus = as('gus'), vic = as('vic'), eve = as('eve');
@@ -73,5 +79,15 @@ await t('viewer NO escribe', assertFails(setDoc(doc(eve, 'clans/A/snapshots/2026
 await t('snapshot sin weekNo es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), (({ weekNo, ...r }) => r)(snap('2026-12-12')))));
 await t('snapshot con weekNo 0 es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), { ...snap('2026-12-12'), weekNo: 0 })));
 await t('owner guarda snapshot', assertSucceeds(setDoc(doc(ana, 'clans/A/snapshots/2026-12-05'), snap('2026-12-05'))));
+const zoe = as('zoe'), max = as('max');
+await t('openJoin: entra directo como viewer', assertSucceeds(setDoc(doc(zoe, 'clans/O/members/zoe'), { role: 'viewer', displayName: '', email: '', joinedAt: new Date() })));
+await t('openJoin: ya miembro ve el clan', assertSucceeds(getDocs(collection(zoe, 'clans/O/snapshots'))));
+await t('openJoin: NO como editor', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'editor', displayName: '', email: '', joinedAt: new Date() })));
+await t('openJoin: NO como owner', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() })));
+await t('clan cerrado: NO entra directo como viewer', assertFails(setDoc(doc(max, 'clans/A/members/max'), { role: 'viewer', displayName: '', email: '', joinedAt: new Date() })));
+await t('clan cerrado: sigue entrando como pending', assertSucceeds(setDoc(doc(max, 'clans/A/members/max'), { role: 'pending', displayName: '', email: '', joinedAt: new Date() })));
+await t('viewer abierto NO escribe', assertFails(setDoc(doc(zoe, 'clans/O/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'zoe' })));
+await t('owner activa openJoin', assertSucceeds(updateDoc(doc(ana, 'clans/A'), { settings: { openJoin: true } })));
+await t('no-owner NO activa openJoin', assertFails(updateDoc(doc(max, 'clans/A'), { settings: { openJoin: true } })));
 console.log(`\n${pass} ok, ${fail} fallan`);
 await env.cleanup(); process.exit(fail ? 1 : 0);

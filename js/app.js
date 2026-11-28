@@ -126,8 +126,9 @@ function renderNoClan(code = '') {
   };
   $('#join').onclick = async () => {
     try {
-      await state.store.joinClan($('#code').value.trim());
+      const role = await state.store.joinClan($('#code').value.trim());
       history.replaceState(null, '', location.pathname);
+      if (['owner', 'editor', 'viewer'].includes(role)) { localStorage.setItem('gwt.clan', $('#code').value.trim()); return loadClans(); }
       $('#joinMsg').textContent = 'Solicitud enviada. Avisa al dueño del clan para que te acepte.';
     } catch (e) { $('#joinMsg').innerHTML = `<span class="err-msg">${esc(e.message)}</span>`; }
   };
@@ -138,7 +139,8 @@ async function openClan(id) {
   state.clan = await state.store.getClan(id);
   if (!['owner', 'editor', 'viewer'].includes(state.clan?.role)) {
     $('#tabs').hidden = true;
-    main().innerHTML = `<div class="card"><h2>${esc(state.clan?.name || 'Clan')}</h2><p>Tu solicitud está pendiente. El dueño del clan debe aceptarte en la pestaña <b>Clan</b>.</p></div>`;
+    main().innerHTML = `<div class="card"><h2>${esc(state.clan?.name || 'Clan')}</h2><p>Tu solicitud está pendiente. El dueño del clan debe aceptarte en la pestaña <b>Clan</b>. Cuando lo haga, verás el dashboard y las tablas de tu clan.</p><button id="retry">Volver a comprobar</button></div>`;
+    $('#retry').onclick = () => loadClans();
     return;
   }
   await reloadData();
@@ -602,7 +604,9 @@ async function renderClan() {
       ${state.user?.uid ? `<p class="muted">Tu UID: <code>${esc(state.user.uid)}</code></p>` : ''}</div>
     <div class="card"><h2>Ajustes</h2>
       <label class="f">Ataques posibles por semana (por jugador)<input type="number" id="apw" value="${c.settings?.attacksPerWeek ?? 9}" ${isOwner() ? '' : 'disabled'} style="width:90px"></label>
-      <p class="muted">Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.</p></div>
+      <p class="muted">Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.</p>
+      ${isOwner() ? `<label class="row" style="margin-top:12px"><input type="checkbox" id="openJoin" ${c.settings?.openJoin ? 'checked' : ''}> Acceso abierto: quien entre con el link del clan queda como Lector sin necesitar aprobación</label>
+      <p class="muted">Los lectores ven el dashboard y las tablas del clan, pero no pueden editar. Desmárcalo para volver a aprobar uno por uno.</p>` : ''}</div>
     ${canEdit() ? `<div class="card"><h2>Pantalla pública</h2>
       <p class="muted">Publica un ranking resumido (nombres de jugadores, rango y winrates de la temporada) visible para cualquiera en <code>?public</code>, sin login. Es opcional y puedes retirarlo cuando quieras.</p>
       <div class="row"><button id="pub" ${state.snapshots.length ? '' : 'disabled'}>Publicar / actualizar</button><button class="danger" id="unpub">Retirar</button><span id="pubMsg" class="muted"></span></div></div>` : ''}
@@ -624,6 +628,7 @@ async function renderClan() {
     $('#unpub').onclick = async () => { await state.store.unpublishClan(c.id); $('#pubMsg').textContent = 'Retirado.'; };
   }
   if ($('#copy')) $('#copy').onclick = () => navigator.clipboard.writeText(link);
+  if ($('#openJoin')) $('#openJoin').onchange = async e => { c.settings = { ...(c.settings || {}), openJoin: e.target.checked }; await state.store.updateClanSettings(c.id, c.settings); };
   $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
   main().querySelectorAll('select[data-uid]').forEach(s => s.onchange = () => state.store.setMemberRole(c.id, s.dataset.uid, s.value));
   main().querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
