@@ -48,6 +48,7 @@ function renderWho() {
   const c = state.clan;
   const mine = c && !state.clans.find(x => x.id === c.id)?.global;
   const clanRole = c ? (mine ? ROLE_NAMES[c.role] : 'solo lectura (acceso global)') : '';
+  $('#user').title = 'UID: ' + (state.user?.uid || '');
   $('#user').innerHTML = `${esc(state.user?.displayName || state.user?.email || '')} <span class="badge ${acct[1]}">${acct[0]}</span>` +
     (c ? ` <span class="badge">${esc(c.name)}: ${esc(clanRole)}</span>` : '');
 }
@@ -475,7 +476,8 @@ async function renderClan() {
     <div class="card"><h2>${esc(c.name)}</h2>
       ${state.store.mode === 'firebase' ? `<p>Código para invitar: <code>${esc(c.id)}</code></p>
       <p>Link de invitación: <code style="word-break:break-all">${esc(link)}</code> <button id="copy">Copiar</button></p>` : '<p class="muted">En modo local no se puede compartir. Configura Firebase para usarlo con tu clan.</p>'}
-      <p>Tu rol: <b>${roleNames[c.role] || c.role}</b></p></div>
+      <p>Tu rol: <b>${roleNames[c.role] || c.role}</b></p>
+      ${state.user?.uid ? `<p class="muted">Tu UID: <code>${esc(state.user.uid)}</code></p>` : ''}</div>
     <div class="card"><h2>Ajustes</h2>
       <label class="f">Ataques posibles por semana (por jugador)<input type="number" id="apw" value="${c.settings?.attacksPerWeek ?? 9}" ${isOwner() ? '' : 'disabled'} style="width:90px"></label>
       <p class="muted">Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.</p></div>

@@ -46,7 +46,19 @@ class LocalStore {
   async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
   async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
   async registerProfile() {}
-  async globalRole() { return { admin: false, viewer: false }; }
+  async globalRole() {
+    if (this._g) return this._g;
+    const { getDoc } = this.F;
+    const g = { admin: false, viewer: false, error: null, uid: this.uid };
+    try { g.admin = (await getDoc(this._d('admins', this.uid))).exists(); }
+    catch (e) { g.error = 'admins: ' + (e.code || e.message); console.error('globalRole admins:', e); }
+    // el rol de lector solo importa si no es admin (el admin ya lo ve todo)
+    if (!g.admin) {
+      try { g.viewer = (await getDoc(this._d('globalViewers', this.uid))).exists(); }
+      catch (e) { g.error = (g.error ? g.error + ' · ' : '') + 'globalViewers: ' + (e.code || e.message); console.error('globalRole globalViewers:', e); }
+    }
+    return (this._g = g);
+  }
   async listAllClans() { return []; }
   async listGlobalViewers() { return []; } async listUsers() { return []; }
   async addGlobalViewer() {} async removeGlobalViewer() {}
