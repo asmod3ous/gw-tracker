@@ -87,6 +87,15 @@ export const EN = {
   'No encontré los encabezados Offense/Defense; uso posiciones aproximadas.': 'Could not find the Offense/Defense headers; using approximate positions.',
   'Leyendo diseño…': 'Reading layout…', 'No se pudo cargar el motor de OCR (¿sin conexión?)': 'Could not load the OCR engine (offline?)',
   ' · leyendo…': ' · reading…',
+  'Elige tu nick': 'Choose your nick', 'Continuar': 'Continue', 'Tu nick en el juego': 'Your in-game nick',
+  'Este nick es lo': 'This nick is the', 'único': 'only thing', 'que verán los demás miembros de tu clan. Tu nombre real y tu correo de Google son privados y no se muestran a otros miembros, dueños ni editores.':
+    'other members of your clan will see. Your real name and Google email are private and are not shown to other members, owners or editors.',
+  'Usa de 2 a 20 caracteres: letras, números, espacio, punto, guion o guion bajo (sin @).': 'Use 2 to 20 characters: letters, numbers, space, dot, hyphen or underscore (no @).',
+  'Tu nick:': 'Your nick:', 'Cambiar': 'Change', 'Nuevo nick': 'New nick', 'Nick': 'Nick',
+  'Nombre real (solo admin)': 'Real name (admin only)', 'Correo (solo admin)': 'Email (admin only)',
+  'Privacidad': 'Privacy', 'Limpiar datos personales de los clanes': 'Clean personal data from clans', 'Limpiando…': 'Cleaning…',
+  'Los miembros de un clan solo muestran su nick. Si hay miembros creados antes de este cambio, este botón borra de su ficha el correo y el nombre real (siguen guardados solo en el perfil privado de cada usuario, que solo tú puedes leer).':
+    'Clan members only show their nick. If there are members created before this change, this button removes the email and real name from their record (they stay only in each user\'s private profile, which only you can read).',
   'Acceso abierto: quien entre con el link del clan queda como Lector sin necesitar aprobación': 'Open access: anyone who joins with the clan link becomes a Viewer without needing approval',
   'Los lectores ven el dashboard y las tablas del clan, pero no pueden editar. Desmárcalo para volver a aprobar uno por uno.': 'Viewers see the clan dashboard and tables but cannot edit. Uncheck it to approve people one by one again.',
   '. Cuando lo haga, verás el dashboard y las tablas de tu clan.': '. Once they do, you will see your clan dashboard and tables.', 'Temporada 1': 'Season 1', 'Español': 'Español', 'English': 'English',
@@ -115,6 +124,7 @@ export const PATTERNS = [
   [/^Temporada (\d+)$/, n => `Season ${n}`],
   [/^([\s\S]+?) · (S\.Rank\.\d+) ·\s+ataque (\d+)\/(\d+)\/(\d+) \((\d+) no hechos\) · defensa (\d+)\/(\d+)\/(\d+) · winrate ([\d.,%]+)$/,
     (n, r, a, b, c, u, d, e, f, wr) => `${n} · ${r} · attack ${a}/${b}/${c} (${u} undone) · defense ${d}/${e}/${f} · winrate ${wr}`],
+  [/^Listo: (\d+) fichas limpiadas de (\d+)\.$/, (n, m) => `Done: ${n} records cleaned out of ${m}.`],
   [/^Jugadores \((\d+)\)$/, n => `Players (${n})`],
   [/^Guardar (\d+) jugadores$/, n => `Save ${n} players`],
   [/^antes (\d+) · Δ (-?\d+)$/, (a, d) => `before ${a} · Δ ${d}`],

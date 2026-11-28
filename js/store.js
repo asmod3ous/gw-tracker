@@ -3,7 +3,8 @@
 // Modelo Firestore:
 //   users/{uid}/clans/{clanId}            -> {name, joinedAt}     (índice de clanes del usuario)
 //   clans/{clanId}                        -> {name, createdBy, createdAt, settings:{attacksPerWeek}}
-//   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, displayName, email, joinedAt}
+//   users/{uid}                           -> PRIVADO (solo el usuario y el admin global): {email, displayName, nick, lastLogin}
+//   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, nick, joinedAt}  (sin datos personales)
 //   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
 //   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
 import { firebaseConfig } from './firebase-config.js';
@@ -46,6 +47,7 @@ class LocalStore {
   async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
   async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
   async registerProfile() {}
+  async getNick() { return 'local'; } async setNick() {} async syncNick() {} async adminCleanMembers() { return { cleaned: 0, total: 0 }; }
   async globalRole() {
     if (this._g) return this._g;
     const { getDoc } = this.F;
@@ -102,7 +104,7 @@ class FirebaseStore {
     const u = this.auth.currentUser;
     const b = writeBatch(this.db);
     b.set(ref, { name, createdBy: u.uid, createdAt: serverTimestamp(), settings: { attacksPerWeek: 9 } });
-    b.set(this._d('clans', ref.id, 'members', u.uid), { role: 'owner', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
+    b.set(this._d('clans', ref.id, 'members', u.uid), { role: 'owner', nick: this.nick, joinedAt: serverTimestamp() });
     b.set(this._d('users', u.uid, 'clans', ref.id), { name, joinedAt: serverTimestamp() });
     await b.commit();
     return ref.id;
@@ -116,7 +118,7 @@ class FirebaseStore {
     const mine = await getDoc(this._d('clans', clanId, 'members', u.uid));
     const open = c.data().settings?.openJoin === true;
     const b = writeBatch(this.db);
-    if (!mine.exists()) b.set(this._d('clans', clanId, 'members', u.uid), { role: open ? 'viewer' : 'pending', displayName: u.displayName || '', email: u.email || '', joinedAt: serverTimestamp() });
+    if (!mine.exists()) b.set(this._d('clans', clanId, 'members', u.uid), { role: open ? 'viewer' : 'pending', nick: this.nick, joinedAt: serverTimestamp() });
     b.set(this._d('users', u.uid, 'clans', clanId), { name: c.data().name, joinedAt: serverTimestamp() });
     await b.commit();
     return mine.exists() ? mine.data().role : (open ? 'viewer' : 'pending');
@@ -163,9 +165,48 @@ class FirebaseStore {
   deleteSnapshot(id, date) { return this.F.deleteDoc(this._d('clans', id, 'snapshots', date)); }
 
   // --- perfil, roles globales y pantalla pública ---
-  registerProfile() {
+  /** Guarda correo/nombre real en el perfil PRIVADO (nunca en el clan) y devuelve el nick, si ya tiene. */
+  async registerProfile() {
     const u = this.auth.currentUser;
-    return this.F.setDoc(this._d('users', u.uid), { email: u.email || '', displayName: u.displayName || '', lastLogin: this.F.serverTimestamp() });
+    await this.F.setDoc(this._d('users', u.uid), { email: u.email || '', displayName: u.displayName || '', lastLogin: this.F.serverTimestamp() }, { merge: true });
+    const me = await this.F.getDoc(this._d('users', u.uid));
+    this.nick = me.data()?.nick || null;
+    return this.nick;
+  }
+  async getNick() { return this.nick || null; }
+  /** Cambia el nick y lo propaga a los clanes del usuario. */
+  async setNick(nick) {
+    const u = this.auth.currentUser;
+    await this.F.setDoc(this._d('users', u.uid), { email: u.email || '', displayName: u.displayName || '', nick, lastLogin: this.F.serverTimestamp() }, { merge: true });
+    this.nick = nick;
+    await this.syncNick();
+  }
+  /** Mantiene el nick de cada membresía igual al del perfil (también sustituye el nick vacío de la migración). */
+  async syncNick(clans) {
+    if (!this.nick) return;
+    const { getDoc, updateDoc } = this.F;
+    for (const c of clans || await this.myClans()) {
+      const ref = this._d('clans', c.id, 'members', this.uid);
+      const m = await getDoc(ref).catch(() => null);
+      if (m?.exists() && m.data().nick !== this.nick) await updateDoc(ref, { nick: this.nick }).catch(console.error);
+    }
+  }
+  /** Solo admin global: borra correo y nombre real de los documentos de miembros antiguos. */
+  async adminCleanMembers() {
+    const { getDocs, getDoc, setDoc } = this.F;
+    const users = Object.fromEntries((await this.listUsers()).map(u => [u.uid, u]));
+    let cleaned = 0, total = 0;
+    for (const c of await this.listAllClans()) {
+      for (const m of (await getDocs(this._c('clans', c.id, 'members'))).docs) {
+        total++;
+        const d = m.data();
+        if (!('email' in d) && !('displayName' in d) && typeof d.nick === 'string') continue;
+        const nick = (typeof d.nick === 'string' && d.nick) || (await getDoc(this._d('users', m.id)).catch(() => null))?.data()?.nick || users[m.id]?.nick || '';
+        await setDoc(m.ref, { role: d.role, nick, joinedAt: d.joinedAt ?? this.F.serverTimestamp() });
+        cleaned++;
+      }
+    }
+    return { cleaned, total };
   }
   async globalRole() {
     if (this._g) return this._g;
@@ -185,7 +226,7 @@ class FirebaseStore {
   }
   async listUsers() {
     const s = await this.F.getDocs(this._c('users'));
-    return s.docs.map(d => ({ uid: d.id, email: d.data().email, displayName: d.data().displayName }));
+    return s.docs.map(d => ({ uid: d.id, email: d.data().email, displayName: d.data().displayName, nick: d.data().nick || '' }));
   }
   addGlobalViewer(u) {
     return this.F.setDoc(this._d('globalViewers', u.uid), { email: u.email || '', displayName: u.displayName || '', addedBy: this.uid, addedAt: this.F.serverTimestamp() });

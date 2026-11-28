@@ -12,7 +12,7 @@ await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(d, 'globalViewers/vic'), { email: 'v@x', displayName: 'V', addedBy: 'gus', addedAt: new Date() });
   for (const [c, owner] of [['A', 'ana'], ['B', 'bob']]) {
     await setDoc(doc(d, 'clans', c), { name: 'Clan ' + c, createdBy: owner, settings: {} });
-    await setDoc(doc(d, 'clans', c, 'members', owner), { role: 'owner', displayName: '', email: '', joinedAt: new Date() });
+    await setDoc(doc(d, 'clans', c, 'members', owner), { role: 'owner', nick: 'Nick', joinedAt: new Date() });
     await setDoc(doc(d, 'clans', c, 'players', 'p1'), { name: 'P', aliases: [], active: true });
     await setDoc(doc(d, 'clans', c, 'snapshots', '2026-11-28'), snap('2026-11-28'));
     await setDoc(doc(d, 'publicClans', c), { name: 'Clan ' + c, season: 'T1', lastDate: '2026-11-28', playerCount: 1, ranking: [], updatedAt: new Date() });
@@ -21,7 +21,7 @@ await env.withSecurityRulesDisabled(async ctx => {
 await env.withSecurityRulesDisabled(async ctx => {
   const d = ctx.firestore();
   await setDoc(doc(d, 'clans', 'O'), { name: 'Abierto', createdBy: 'ana', settings: { openJoin: true } });
-  await setDoc(doc(d, 'clans', 'O', 'members', 'ana'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans', 'O', 'members', 'ana'), { role: 'owner', nick: 'Nick', joinedAt: new Date() });
   await setDoc(doc(d, 'clans', 'O', 'snapshots', '2026-11-28'), snap('2026-11-28'));
 });
 const as = uid => env.authenticatedContext(uid).firestore();
@@ -65,12 +65,12 @@ await t('admin lee perfiles', assertSucceeds(getDocs(collection(gus, 'users'))))
 await t('crear clan propio (batch owner)', assertSucceeds((async () => {
   const b = writeBatch(eve); const ref = doc(eve, 'clans/C');
   b.set(ref, { name: 'C', createdBy: 'eve', createdAt: new Date(), settings: {} });
-  b.set(doc(eve, 'clans/C/members/eve'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() }); await b.commit(); })()));
+  b.set(doc(eve, 'clans/C/members/eve'), { role: 'owner', nick: 'Nick', joinedAt: new Date() }); await b.commit(); })()));
 await t('NO crear clan con otro como creador', assertFails((async () => {
   const b = writeBatch(eve);
   b.set(doc(eve, 'clans/D'), { name: 'D', createdBy: 'ana', createdAt: new Date(), settings: {} });
-  b.set(doc(eve, 'clans/D/members/eve'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() }); await b.commit(); })()));
-await t('pedir unirse como pending', assertSucceeds(setDoc(doc(eve, 'clans/A/members/eve'), { role: 'pending', displayName: '', email: '', joinedAt: new Date() })));
+  b.set(doc(eve, 'clans/D/members/eve'), { role: 'owner', nick: 'Nick', joinedAt: new Date() }); await b.commit(); })()));
+await t('pedir unirse como pending', assertSucceeds(setDoc(doc(eve, 'clans/A/members/eve'), { role: 'pending', nick: 'Nick', joinedAt: new Date() })));
 await t('pending NO lee snapshots', assertFails(getDocs(collection(eve, 'clans/A/snapshots'))));
 await t('NO auto-promoverse a editor', assertFails(updateDoc(doc(eve, 'clans/A/members/eve'), { role: 'editor' })));
 await t('owner acepta como viewer', assertSucceeds(updateDoc(doc(ana, 'clans/A/members/eve'), { role: 'viewer' })));
@@ -79,15 +79,37 @@ await t('viewer NO escribe', assertFails(setDoc(doc(eve, 'clans/A/snapshots/2026
 await t('snapshot sin weekNo es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), (({ weekNo, ...r }) => r)(snap('2026-12-12')))));
 await t('snapshot con weekNo 0 es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), { ...snap('2026-12-12'), weekNo: 0 })));
 await t('owner guarda snapshot', assertSucceeds(setDoc(doc(ana, 'clans/A/snapshots/2026-12-05'), snap('2026-12-05'))));
+await env.withSecurityRulesDisabled(async ctx => { // datos antiguos con datos personales
+  await setDoc(doc(ctx.firestore(), 'clans', 'A', 'members', 'old'), { role: 'viewer', displayName: 'Nicolás Pérez', email: 'n@x.com', joinedAt: new Date() });
+});
 const zoe = as('zoe'), max = as('max');
-await t('openJoin: entra directo como viewer', assertSucceeds(setDoc(doc(zoe, 'clans/O/members/zoe'), { role: 'viewer', displayName: '', email: '', joinedAt: new Date() })));
+await t('openJoin: entra directo como viewer', assertSucceeds(setDoc(doc(zoe, 'clans/O/members/zoe'), { role: 'viewer', nick: 'Nick', joinedAt: new Date() })));
 await t('openJoin: ya miembro ve el clan', assertSucceeds(getDocs(collection(zoe, 'clans/O/snapshots'))));
-await t('openJoin: NO como editor', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'editor', displayName: '', email: '', joinedAt: new Date() })));
-await t('openJoin: NO como owner', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'owner', displayName: '', email: '', joinedAt: new Date() })));
-await t('clan cerrado: NO entra directo como viewer', assertFails(setDoc(doc(max, 'clans/A/members/max'), { role: 'viewer', displayName: '', email: '', joinedAt: new Date() })));
-await t('clan cerrado: sigue entrando como pending', assertSucceeds(setDoc(doc(max, 'clans/A/members/max'), { role: 'pending', displayName: '', email: '', joinedAt: new Date() })));
+await t('openJoin: NO como editor', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'editor', nick: 'Nick', joinedAt: new Date() })));
+await t('openJoin: NO como owner', assertFails(setDoc(doc(max, 'clans/O/members/max'), { role: 'owner', nick: 'Nick', joinedAt: new Date() })));
+await t('clan cerrado: NO entra directo como viewer', assertFails(setDoc(doc(max, 'clans/A/members/max'), { role: 'viewer', nick: 'Nick', joinedAt: new Date() })));
+await t('clan cerrado: sigue entrando como pending', assertSucceeds(setDoc(doc(max, 'clans/A/members/max'), { role: 'pending', nick: 'Nick', joinedAt: new Date() })));
 await t('viewer abierto NO escribe', assertFails(setDoc(doc(zoe, 'clans/O/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'zoe' })));
 await t('owner activa openJoin', assertSucceeds(updateDoc(doc(ana, 'clans/A'), { settings: { openJoin: true } })));
 await t('no-owner NO activa openJoin', assertFails(updateDoc(doc(max, 'clans/A'), { settings: { openJoin: true } })));
+const nm = (c, uid, extra = {}) => ({ role: 'viewer', nick: 'Nick', joinedAt: new Date(), ...extra });
+await t('miembro con correo/nombre real es rechazado', assertFails(setDoc(doc(as('kim'), 'clans/O/members/kim'), { role: 'viewer', nick: 'Kim', email: 'k@x.com', displayName: 'Kim K', joinedAt: new Date() })));
+await t('nick con @ es rechazado', assertFails(setDoc(doc(as('kim'), 'clans/O/members/kim'), nm(0, 0, { nick: 'kim@gmail.com' }))));
+await t('nick de 1 caracter es rechazado', assertFails(setDoc(doc(as('kim'), 'clans/O/members/kim'), nm(0, 0, { nick: 'k' }))));
+await t('miembro sin nick es rechazado', assertFails(setDoc(doc(as('kim'), 'clans/O/members/kim'), { role: 'viewer', joinedAt: new Date() })));
+await t('un miembro NO lee users de otro (correo)', assertFails(getDoc(doc(zoe, 'users/ana'))));
+await t('un owner NO lee users de sus miembros', assertFails(getDoc(doc(ana, 'users/zoe'))));
+await t('un owner NO lista users', assertFails(getDocs(collection(ana, 'users'))));
+await t('admin SI lee users', assertSucceeds(getDocs(collection(gus, 'users'))));
+await t('lector global NO lee users', assertFails(getDocs(collection(vic, 'users'))));
+await t('usuario guarda su nick en su perfil privado', assertSucceeds(setDoc(doc(zoe, 'users/zoe'), { email: 'z@x', displayName: 'Zoe Z', nick: 'Zoe', lastLogin: new Date() }, { merge: true })));
+await t('perfil con nick invalido rechazado', assertFails(setDoc(doc(zoe, 'users/zoe'), { email: 'z@x', displayName: 'Zoe Z', nick: 'z', lastLogin: new Date() }, { merge: true })));
+await t('miembro cambia su propio nick', assertSucceeds(updateDoc(doc(zoe, 'clans/O/members/zoe'), { nick: 'ZoeNueva' })));
+await t('owner NO cambia el nick de otro', assertFails(updateDoc(doc(ana, 'clans/O/members/zoe'), { nick: 'Otro' })));
+await t('miembro NO se cambia el rol con nick', assertFails(updateDoc(doc(zoe, 'clans/O/members/zoe'), { role: 'editor', nick: 'ZoeNueva' })));
+await t('owner NO puede limpiar datos personales (no admin)', assertFails(setDoc(doc(ana, 'clans/A/members/old'), { role: 'viewer', nick: 'Nico', joinedAt: new Date() })));
+await t('admin limpia datos personales antiguos', assertSucceeds(setDoc(doc(gus, 'clans/A/members/old'), { role: 'viewer', nick: 'Nico', joinedAt: new Date() })));
+await t('admin NO cambia el rol al migrar', assertFails(setDoc(doc(gus, 'clans/A/members/old'), { role: 'editor', nick: 'Nico', joinedAt: new Date() })));
+await t('tras la limpieza el miembro ya no expone correo', assertSucceeds((async () => { const s = await getDoc(doc(ana, 'clans/A/members/old')); if (s.data().email || s.data().displayName) throw new Error('aun hay datos'); })()));
 console.log(`\n${pass} ok, ${fail} fallan`);
 await env.cleanup(); process.exit(fail ? 1 : 0);

@@ -19,7 +19,7 @@ function heat(v) { // rojo -> blanco -> verde, como la planilla
 const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
 
 // ---------- estado ----------
-const state = { glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
+const state = { nick: null, glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
 
 async function boot() {
   const sel = $('#lang'); sel.value = getLang();
@@ -32,7 +32,11 @@ async function boot() {
     state.user = user;
     renderAuth();
     if (!user) return renderLogin();
-    if (state.store.mode === 'firebase') { await state.store.registerProfile().catch(console.error); state.glob = await state.store.globalRole(); renderDiag(); }
+    if (state.store.mode === 'firebase') {
+      state.nick = await state.store.registerProfile().catch(e => { console.error(e); return null; });
+      state.glob = await state.store.globalRole(); renderDiag();
+      if (!state.nick) return renderNickGate(); // el nick es obligatorio antes de entrar o pedir unirse a un clan
+    }
     await loadClans();
   });
   $('#tabs').addEventListener('click', e => {
@@ -42,6 +46,29 @@ async function boot() {
     render();
   });
   $('#clanSelect').addEventListener('change', e => e.target.value === '__new' ? renderNoClan() : openClan(e.target.value));
+}
+
+const NICK_RE = /^[\p{L}\p{N}_.\- ]{2,20}$/u;
+function nickError(n) {
+  if (!n || n.includes('@') || !NICK_RE.test(n)) return 'Usa de 2 a 20 caracteres: letras, números, espacio, punto, guion o guion bajo (sin @).';
+  return null;
+}
+/** Pantalla obligatoria: elegir un nick antes de usar la app. Es lo único que verán otros miembros. */
+function renderNickGate() {
+  $('#tabs').hidden = true; $('#clanSelect').hidden = true;
+  main().innerHTML = `<div class="card" style="max-width:520px;margin:24px auto"><h2>Elige tu nick</h2>
+    <p>Este nick es lo <b>único</b> que verán los demás miembros de tu clan. Tu nombre real y tu correo de Google son privados y no se muestran a otros miembros, dueños ni editores.</p>
+    <div class="row"><input id="nickInput" maxlength="20" placeholder="Tu nick en el juego" autofocus><button class="primary" id="nickSave">Continuar</button></div>
+    <p id="nickMsg" class="err-msg"></p></div>`;
+  const go = async () => {
+    const n = $('#nickInput').value.trim(), err = nickError(n);
+    if (err) { $('#nickMsg').textContent = t(err); return; }
+    $('#nickSave').disabled = true;
+    try { await state.store.setNick(n); state.nick = n; renderWho(); await loadClans(); }
+    catch (e) { console.error(e); $('#nickMsg').textContent = e.message; $('#nickSave').disabled = false; }
+  };
+  $('#nickSave').onclick = go;
+  $('#nickInput').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 
 function renderDiag() {
@@ -70,7 +97,7 @@ function renderWho() {
   const mine = c && !state.clans.find(x => x.id === c.id)?.global;
   const clanRole = c ? (mine ? ROLE_NAMES[c.role] : 'solo lectura (acceso global)') : '';
   $('#user').title = 'UID: ' + (state.user?.uid || '');
-  $('#user').innerHTML = `${esc(state.user?.displayName || state.user?.email || '')} <span class="badge ${acct[1]}">${acct[0]}</span>` +
+  $('#user').innerHTML = `${esc(state.nick || '')} <span class="badge ${acct[1]}">${acct[0]}</span>` +
     (c ? ` <span class="badge">${esc(c.name)}: ${esc(clanRole)}</span>` : '');
 }
 
@@ -92,6 +119,7 @@ function renderLogin() {
 
 async function loadClans() {
   state.clans = await state.store.myClans();
+  if (state.store.mode === 'firebase') await state.store.syncNick(state.clans).catch(console.error);
   if (state.glob.admin || state.glob.viewer) {
     const all = await state.store.listAllClans();
     const mine = new Set(state.clans.map(c => c.id));
@@ -594,6 +622,8 @@ async function renderClan() {
   const c = state.clan;
   const link = `${location.origin}${location.pathname}?join=${encodeURIComponent(c.id)}`;
   const members = state.store.mode === 'firebase' && isMember() ? await state.store.listMembers(c.id) : [];
+  // datos personales: solo el admin global puede leer users/{uid}
+  const priv = state.glob.admin && members.length ? Object.fromEntries((await state.store.listUsers().catch(() => [])).map(u => [u.uid, u])) : {};
   const roleNames = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pending: 'Pendiente' };
   main().onchange = null;
   main().innerHTML = `<div class="grid2">
@@ -601,6 +631,7 @@ async function renderClan() {
       ${state.store.mode === 'firebase' ? `<p>Código para invitar: <code>${esc(c.id)}</code></p>
       <p>Link de invitación: <code style="word-break:break-all">${esc(link)}</code> <button id="copy">Copiar</button></p>` : '<p class="muted">En modo local no se puede compartir. Configura Firebase para usarlo con tu clan.</p>'}
       <p>Tu rol: <b>${roleNames[c.role] || c.role}</b></p>
+      ${state.store.mode === 'firebase' ? `<p>Tu nick: <b>${esc(state.nick || '')}</b> <button id="chNick">Cambiar</button></p>` : ''}
       ${state.user?.uid ? `<p class="muted">Tu UID: <code>${esc(state.user.uid)}</code></p>` : ''}</div>
     <div class="card"><h2>Ajustes</h2>
       <label class="f">Ataques posibles por semana (por jugador)<input type="number" id="apw" value="${c.settings?.attacksPerWeek ?? 9}" ${isOwner() ? '' : 'disabled'} style="width:90px"></label>
@@ -611,9 +642,9 @@ async function renderClan() {
       <p class="muted">Publica un ranking resumido (nombres de jugadores, rango y winrates de la temporada) visible para cualquiera en <code>?public</code>, sin login. Es opcional y puedes retirarlo cuando quieras.</p>
       <div class="row"><button id="pub" ${state.snapshots.length ? '' : 'disabled'}>Publicar / actualizar</button><button class="danger" id="unpub">Retirar</button><span id="pubMsg" class="muted"></span></div></div>` : ''}
   </div>
-  ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nombre</th><th class="l">Email</th><th class="l">Rol</th><th></th></tr></thead><tbody>
+  ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nick</th>${state.glob.admin ? '<th class="l">Nombre real (solo admin)</th><th class="l">Correo (solo admin)</th>' : ''}<th class="l">Rol</th><th></th></tr></thead><tbody>
     ${members.sort((a, b) => (a.role === 'pending' ? -1 : 0) - (b.role === 'pending' ? -1 : 0)).map(m => `<tr>
-      <td class="l">${esc(m.displayName)}</td><td class="l">${esc(m.email)}</td>
+      <td class="l">${esc(m.nick || '—')}</td>${state.glob.admin ? `<td class="l">${esc(priv[m.uid]?.displayName || '')}</td><td class="l">${esc(priv[m.uid]?.email || '')}</td>` : ''}
       <td class="l">${isOwner() && m.role !== 'owner' ? `<select data-uid="${esc(m.uid)}">${['pending', 'viewer', 'editor'].map(r => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${roleNames[r]}</option>`).join('')}</select>` : roleNames[m.role]}</td>
       <td>${isOwner() && m.role !== 'owner' ? `<button class="danger" data-kick="${esc(m.uid)}">Quitar</button>` : ''}</td></tr>`).join('')}
   </tbody></table></div>` : ''}`;
@@ -627,6 +658,12 @@ async function renderClan() {
     };
     $('#unpub').onclick = async () => { await state.store.unpublishClan(c.id); $('#pubMsg').textContent = 'Retirado.'; };
   }
+  if ($('#chNick')) $('#chNick').onclick = async () => {
+    const n = (prompt(t('Nuevo nick'), state.nick || '') || '').trim();
+    if (!n || n === state.nick) return;
+    const err = nickError(n); if (err) return alert(t(err));
+    await state.store.setNick(n); state.nick = n; renderWho(); renderClan();
+  };
   if ($('#copy')) $('#copy').onclick = () => navigator.clipboard.writeText(link);
   if ($('#openJoin')) $('#openJoin').onchange = async e => { c.settings = { ...(c.settings || {}), openJoin: e.target.checked }; await state.store.updateClanSettings(c.id, c.settings); };
   $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
@@ -647,15 +684,24 @@ async function renderAdmin() {
   main().innerHTML = `<div class="card"><h2>Administración</h2>
       <p class="muted">Eres administrador global: ves todos los clanes (solo lectura en los que no son tuyos) y decides quién más puede verlos.</p>
       <p><b>${clans.length}</b> clanes registrados. Elígelos en el selector de arriba.</p></div>
+    <div class="card"><h2>Privacidad</h2>
+      <p class="muted">Los miembros de un clan solo muestran su nick. Si hay miembros creados antes de este cambio, este botón borra de su ficha el correo y el nombre real (siguen guardados solo en el perfil privado de cada usuario, que solo tú puedes leer).</p>
+      <div class="row"><button class="primary" id="clean">Limpiar datos personales de los clanes</button><span id="cleanMsg" class="muted"></span></div></div>
     <div class="card tablewrap"><h2>Pueden ver todos los clanes</h2>
       <table><thead><tr><th class="l">Nombre</th><th class="l">Correo</th><th></th></tr></thead><tbody>
       ${viewers.map(v => `<tr><td class="l">${esc(v.displayName)}</td><td class="l">${esc(v.email)}</td><td><button class="danger" data-rm="${esc(v.uid)}">Quitar</button></td></tr>`).join('') || '<tr><td class="l muted" colspan="3">Nadie todavía.</td></tr>'}
       </tbody></table>
       <div class="row" style="margin-top:12px"><select id="addSel" style="min-width:260px"><option value="">Elegir usuario (debe haber iniciado sesión alguna vez)…</option>
-        ${cand.map(u => `<option value="${esc(u.uid)}">${esc(u.displayName)} · ${esc(u.email)}</option>`).join('')}</select><button class="primary" id="add">Dar acceso de lectura</button></div></div>`;
+        ${cand.map(u => `<option value="${esc(u.uid)}">${esc(u.nick || '—')} · ${esc(u.email)}</option>`).join('')}</select><button class="primary" id="add">Dar acceso de lectura</button></div></div>`;
   main().onclick = async e => {
     const rm = e.target.closest('[data-rm]');
     if (rm) { await state.store.removeGlobalViewer(rm.dataset.rm); renderAdmin(); }
+    if (e.target.id === 'clean') {
+      $('#clean').disabled = true; $('#cleanMsg').textContent = t('Limpiando…');
+      try { const r = await state.store.adminCleanMembers(); $('#cleanMsg').textContent = t('Listo: {n} fichas limpiadas de {m}.', { n: r.cleaned, m: r.total }); }
+      catch (err) { console.error(err); $('#cleanMsg').textContent = err.message; }
+      $('#clean').disabled = false;
+    }
     if (e.target.id === 'add' && $('#addSel').value) {
       const u = users.find(x => x.uid === $('#addSel').value); await state.store.addGlobalViewer(u); renderAdmin();
     }

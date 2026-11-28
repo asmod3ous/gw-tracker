@@ -24,6 +24,8 @@ service cloud.firestore {
     function canEdit(clanId)  { return role(clanId) in ['owner', 'editor']; }
     function isOwner(clanId)  { return role(clanId) == 'owner'; }
     function str(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+    // nick público (único dato de identidad visible para otros miembros): 2-20 caracteres y sin '@'
+    function nickOk(v) { return v is string && v.size() >= 2 && v.size() <= 20 && !v.matches('.*@.*'); }
     function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
 
     // --- Administración global ---
@@ -39,13 +41,14 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Perfil mínimo de cada usuario, para que un admin pueda buscarlo por correo.
+    // Perfil PRIVADO de cada usuario (correo, nombre real y nick). Solo lo ven el propio usuario y el admin global.
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['email', 'displayName', 'lastLogin'])
+        && request.resource.data.keys().hasOnly(['email', 'displayName', 'nick', 'lastLogin'])
         && request.resource.data.email is string && request.resource.data.email.size() <= 200
-        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 200;
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 200
+        && (!('nick' in request.resource.data) || nickOk(request.resource.data.nick));
       allow delete: if false;
 
       // Índice de clanes de cada usuario (solo él lo ve y lo modifica).
@@ -82,11 +85,13 @@ service cloud.firestore {
         && str(request.resource.data.name, 60);
       allow delete: if false;
 
+      // Los miembros solo exponen {role, nick}: nunca correo ni nombre real (eso vive en users/{uid}).
       match /members/{uid} {
         allow read: if canRead(clanId) || (signedIn() && request.auth.uid == uid);
         // Alta propia: "pending" (o "viewer" si el clan tiene openJoin) en un clan existente, u "owner" al crear el clan en el mismo batch.
         allow create: if signedIn() && request.auth.uid == uid
-          && request.resource.data.keys().hasOnly(['role', 'displayName', 'email', 'joinedAt'])
+          && request.resource.data.keys().hasOnly(['role', 'nick', 'joinedAt'])
+          && nickOk(request.resource.data.nick)
           && (
             (request.resource.data.role == 'pending' && exists(/databases/$(database)/documents/clans/$(clanId)))
             // clan con acceso abierto por link: entra directo como lector (nunca como editor)
@@ -96,10 +101,17 @@ service cloud.firestore {
                 && !exists(/databases/$(database)/documents/clans/$(clanId))
                 && getAfter(/databases/$(database)/documents/clans/$(clanId)).data.createdBy == uid)
           );
-        // El dueño cambia roles de otros (nunca crea otro owner ni se modifica a sí mismo).
-        allow update: if isOwner(clanId) && uid != request.auth.uid
-          && onlyChanged(['role'])
-          && request.resource.data.role in ['editor', 'viewer', 'pending'];
+        allow update:
+          // el dueño cambia roles de otros (nunca crea otro owner ni se modifica a sí mismo)
+          if (isOwner(clanId) && uid != request.auth.uid
+              && onlyChanged(['role'])
+              && request.resource.data.role in ['editor', 'viewer', 'pending'])
+          // cada uno puede cambiar su propio nick
+          || (signedIn() && request.auth.uid == uid && onlyChanged(['nick']) && nickOk(request.resource.data.nick))
+          // el admin global puede limpiar datos personales antiguos (migración): deja solo role, nick y joinedAt
+          || (isAdmin() && request.resource.data.keys().hasOnly(['role', 'nick', 'joinedAt'])
+              && request.resource.data.role == resource.data.role
+              && request.resource.data.nick is string && request.resource.data.nick.size() <= 20);
         // El dueño puede expulsar; cualquiera (menos el dueño) puede salirse.
         allow delete: if (isOwner(clanId) && uid != request.auth.uid)
           || (signedIn() && uid == request.auth.uid && resource.data.role != 'owner');
