@@ -36,20 +36,29 @@ export function diffSnapshot(snap, prev) {
   return out;
 }
 
-/** Ataques posibles de cada jugador en una temporada, sumando los periodos en que aparece. */
-export function possibleBySeason(snaps, season) {
-  const res = {};
-  for (const s of sortSnapshots(snaps).filter(x => x.season === season))
-    for (const pid of Object.keys(s.entries || {}))
-      res[pid] = (res[pid] || 0) + (s.possibleAttacks || 0);
-  return res;
+export const PER_WEEK = 9;
+
+/** Semanas que cuenta un jugador en un snapshot: valor explícito, o derivado de possibleAttacks (datos antiguos). */
+export function entryWeeks(e, snap, perWeek = PER_WEEK) {
+  if (e?.weeks != null) return e.weeks;
+  return perWeek ? Math.max(1, Math.round((snap.possibleAttacks || perWeek) / perWeek)) : 1;
+}
+
+/** Semanas por defecto de un snapshot: desde el snapshot anterior (o desde la semana 1 si es la línea base). */
+export function defaultWeeks(weekNo, prev) {
+  return Math.max(0, (weekNo ?? 1) - (prev?.weekNo ?? 0));
+}
+
+/** Estimación de la semana de la temporada al cargar el primer snapshot: ataques máximos / fichas por semana. */
+export function guessWeekNo(maxAttacks, perWeek = PER_WEEK) {
+  return Math.max(1, Math.ceil((maxAttacks || 0) / perWeek));
 }
 
 export function computeRow(v, possible) {
   const atk = v.ow + v.od + v.ol;
   const def = v.dw + v.dd + v.dl;
   const poss = Math.max(possible || 0, atk);
-  const undone = poss - atk;
+  const undone = poss - atk; // fichas no usadas: cuentan como ataque no realizado = derrota
   return {
     ...v,
     atk, undone, possible: poss,
@@ -59,25 +68,44 @@ export function computeRow(v, possible) {
   };
 }
 
-/** Tabla acumulada de la temporada (último snapshot de esa temporada). */
-export function seasonTable(snaps, season, players) {
+/**
+ * Tabla acumulada de la temporada. Incluye retirados (los que estuvieron y ya no están en el último snapshot).
+ * Posibles = fichas por semana x semanas activas de cada jugador, para no castigar a los que entraron tarde.
+ */
+export function seasonTable(snaps, season, players, perWeek = PER_WEEK) {
   const s = sortSnapshots(snaps).filter(x => x.season === season);
   if (!s.length) return [];
   const last = s[s.length - 1];
-  const poss = possibleBySeason(snaps, season);
-  return Object.entries(last.entries).map(([pid, e]) => computeRow({ pid, name: players?.[pid]?.name || e.name, rank: e.rank, ...pick(e) }, poss[pid]));
+  const acc = {};
+  for (const snap of s) for (const [pid, e] of Object.entries(snap.entries || {})) {
+    const a = acc[pid] || (acc[pid] = { weeks: 0, first: snap.date });
+    a.weeks += entryWeeks(e, snap, perWeek); a.entry = e; a.lastDate = snap.date;
+  }
+  return Object.entries(acc).map(([pid, a]) => ({
+    ...computeRow({ pid, name: players?.[pid]?.name || a.entry.name, rank: a.entry.rank, ...pick(a.entry), weeks: a.weeks,
+      retired: !last.entries?.[pid], joined: a.first !== s[0].date ? a.first : null, lastDate: a.lastDate }, a.weeks * perWeek),
+  }));
 }
 
-/** Tabla de la semana de un snapshot (diferencial vs el anterior). */
-export function weekTable(snaps, snap, players) {
+/** Tabla de la semana de un snapshot (diferencial vs el anterior de la misma temporada). */
+export function weekTable(snaps, snap, players, perWeek = PER_WEEK) {
   const prev = previousSnapshot(snaps, snap);
   const d = diffSnapshot(snap, prev);
-  return Object.entries(d).map(([pid, v]) => ({ ...computeRow({ pid, ...v, name: players?.[pid]?.name || v.name }, snap.possibleAttacks), flags: v.flags }));
+  return Object.entries(d).map(([pid, v]) => {
+    const weeks = entryWeeks(snap.entries[pid], snap, perWeek);
+    return { ...computeRow({ pid, ...v, name: players?.[pid]?.name || v.name, weeks }, weeks * perWeek), flags: v.flags };
+  });
+}
+
+/** Jugadores que estaban en el snapshot anterior y ya no están en este. */
+export function retiredIn(snap, prev) {
+  if (!prev) return [];
+  return Object.keys(prev.entries || {}).filter(pid => !snap.entries?.[pid]);
 }
 
 /** "El más malo": menor winrate de ataque; desempata más no hechos y luego más derrotas. */
 export function worstPlayer(rows) {
-  const r = rows.filter(x => x.atkWr != null);
+  const r = rows.filter(x => x.atkWr != null && !x.retired);
   r.sort((a, b) => a.atkWr - b.atkWr || b.undone - a.undone || b.ol - a.ol);
   return r[0] || null;
 }
@@ -91,8 +119,8 @@ export function lastSaturday(d = new Date()) {
 }
 
 export function toCsv(rows) {
-  const head = ['Player', 'Rank', 'Wins', 'Draw', 'Loses', 'Undone', 'D#Wins', 'D#Draw', 'D#Loses', 'Attack Winrate', 'Defense Winrate', 'Total Attacks', 'Participacion'];
+  const head = ['Player', 'Estado', 'Rank', 'Semanas', 'Wins', 'Draw', 'Loses', 'Undone', 'D#Wins', 'D#Draw', 'D#Loses', 'Attack Winrate', 'Defense Winrate', 'Total Attacks', 'Participacion'];
   const pct = v => v == null ? '' : (v * 100).toFixed(1) + '%';
-  const lines = rows.map(r => [r.name, 'S.Rank.' + (r.rank ?? ''), r.ow, r.od, r.ol, r.undone, r.dw, r.dd, r.dl, pct(r.atkWr), pct(r.defWr), r.atk, pct(r.participation)]);
+  const lines = rows.map(r => [r.name, r.retired ? 'Retirado' : 'Activo', 'S.Rank.' + (r.rank ?? ''), r.weeks ?? '', r.ow, r.od, r.ol, r.undone, r.dw, r.dd, r.dl, pct(r.atkWr), pct(r.defWr), r.atk, pct(r.participation)]);
   return [head, ...lines].map(l => l.map(c => /[",;\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c).join(',')).join('\n');
 }

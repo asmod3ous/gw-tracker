@@ -23,4 +23,5 @@ Abre `index.html` desde un servidor estático (`python3 -m http.server`). Con `j
 - `admins/{uid}`: super admin. **Solo se crea a mano** en la consola de Firebase (Firestore → colección `admins` → documento con ID = tu UID, cualquier campo). Ningún cliente puede escribir ahí.
 - `globalViewers/{uid}`: lectura de todos los clanes; los gestiona un admin desde la pestaña **Admin**.
 - Cada persona solo ve su clan. La pantalla pública (`?public`) muestra los rankings que cada dueño decide publicar.
+- Semanas: cada registro guarda `weekNo` (semana de la temporada); la primera carga es línea base acumulada. Posibles = 9 × semanas activas de cada jugador; lo no usado es "undone" (derrota). Jugadores que desaparecen quedan como retirados.
 - Tests de reglas: `npm i firebase-tools @firebase/rules-unit-testing firebase` y `npx firebase emulators:exec --only firestore --project gwt-test "node test/rules.test.mjs"` (con `firestore.rules` y `firebase.json` en la carpeta de trabajo).

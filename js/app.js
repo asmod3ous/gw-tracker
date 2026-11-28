@@ -1,7 +1,7 @@
 import { createStore } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity } from './match.js';
-import { KEYS, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot } from './stats.js';
+import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks } from './stats.js';
 
 // ---------- utilidades de UI ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -39,11 +39,23 @@ async function boot() {
   $('#clanSelect').addEventListener('change', e => e.target.value === '__new' ? renderNoClan() : openClan(e.target.value));
 }
 
+const ROLE_NAMES = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pending: 'Pendiente' };
+function renderWho() {
+  if (state.store.mode === 'local') return;
+  const g = state.glob;
+  const acct = g.admin ? ['Admin global', 'ok'] : g.viewer ? ['Lector global', 'warn'] : ['Usuario', ''];
+  const c = state.clan;
+  const mine = c && !state.clans.find(x => x.id === c.id)?.global;
+  const clanRole = c ? (mine ? ROLE_NAMES[c.role] : 'solo lectura (acceso global)') : '';
+  $('#user').innerHTML = `${esc(state.user?.displayName || state.user?.email || '')} <span class="badge ${acct[1]}">${acct[0]}</span>` +
+    (c ? ` <span class="badge">${esc(c.name)}: ${esc(clanRole)}</span>` : '');
+}
+
 function renderAuth() {
   const b = $('#btnAuth');
   if (state.store.mode === 'local') { b.hidden = true; return; }
   b.hidden = false;
-  $('#user').textContent = state.user ? (state.user.displayName || state.user.email) : '';
+  if (state.user) renderWho(); else $('#user').textContent = '';
   b.textContent = state.user ? 'Salir' : 'Entrar';
   b.onclick = () => state.user ? state.store.signOut() : state.store.signIn();
 }
@@ -109,6 +121,7 @@ async function openClan(id) {
   await reloadData();
   $('#tabs').hidden = false;
   document.querySelector('#tabs [data-tab=upload]').hidden = !canEdit();
+  renderWho();
   if (!canEdit() && state.tab === 'upload') state.tab = 'season';
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
   render();
@@ -120,6 +133,7 @@ async function reloadData() {
   state.snapshots = sortSnapshots(snapshots);
 }
 const canEdit = () => ['owner', 'editor'].includes(state.clan?.role);
+const perWeek = () => state.clan?.settings?.attacksPerWeek ?? PER_WEEK;
 const isOwner = () => state.clan?.role === 'owner';
 const playerMap = () => Object.fromEntries(state.players.map(p => [p.id, p]));
 const latestSnap = () => state.snapshots[state.snapshots.length - 1] || null;
@@ -204,11 +218,10 @@ function buildReview(lists, warnings) {
   }
   const maxAtk = Math.max(0, ...items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)));
   const sameSeasonPrev = last && !newSeason;
-  state.review = {
-    items, warnings, newSeason,
-    date: lastSaturday(), season,
-    possibleAttacks: sameSeasonPrev ? (settings.attacksPerWeek ?? 9) : maxAtk,
-  };
+  const perWeek = settings.attacksPerWeek ?? PER_WEEK;
+  // semana de la temporada: la siguiente a la última cargada, o (si es la primera carga) estimada por el máximo de ataques
+  const weekNo = sameSeasonPrev ? (last.weekNo ?? 0) + 1 : guessWeekNo(maxAtk, perWeek);
+  state.review = { items, warnings, newSeason, date: lastSaturday(), season, weekNo, weekGuessed: !sameSeasonPrev, perWeek };
 }
 const val = (r, k) => ({ ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l })[k];
 function nextSeasonName(s) { const m = String(s).match(/^(.*?)(\d+)\s*$/); return m ? m[1] + (+m[2] + 1) : s + ' 2'; }
@@ -217,6 +230,8 @@ function prevSnapForReview() {
   const R = state.review;
   return previousSnapshot(state.snapshots, { date: R.date, season: R.season });
 }
+/** Semanas activas de una fila: la que puso el usuario, o las del intervalo desde el snapshot anterior. */
+function itemWeeks(it, prev) { return it.weeks ?? defaultWeeks(state.review.weekNo, prev); }
 
 function reviewIssues(it, prev) {
   const iss = [];
@@ -226,7 +241,12 @@ function reviewIssues(it, prev) {
   if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
   const p = prev?.entries?.[it.playerId];
   if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
-  if ((it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) > (state.review.possibleAttacks || Infinity) * 20) iss.push(['bad', 'Número fuera de rango']);
+  const atkDelta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
+  const poss = itemWeeks(it, prev) * state.review.perWeek;
+  if (it.playerId && prev && !p) iss.push(['warn', `Entra en esta semana: cuenta ${itemWeeks(it, prev)} sem.`]);
+  if (!it.playerId && prev) iss.push(['warn', `Entra en esta semana: cuenta ${itemWeeks(it, prev)} sem.`]);
+  if (atkDelta > poss) iss.push(['bad', `Más ataques (${atkDelta}) que fichas (${poss}): revisa la semana`]);
+  else if (poss - atkDelta > 0) iss.push(['ok', `${poss - atkDelta} sin hacer (cuentan como derrota)`]);
   if (it.seen > 1) iss.push(['ok', `En ${it.seen} capturas`]);
   return iss;
 }
@@ -250,6 +270,7 @@ function renderReview() {
       <td class="l"><input class="name" data-i="${i}" data-k="name" value="${esc(it.name)}"><span class="prev">OCR: ${esc(it.ocrName)}</span></td>
       <td class="l"><select data-i="${i}" data-k="playerId">${opts(it.playerId)}</select></td>
       <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
+      <td><input type="number" min="0" max="60" data-i="${i}" data-k="weeks" value="${it.weeks ?? ''}" placeholder="${defaultWeeks(R.weekNo, prev)}" style="width:50px" title="Semanas activas (vacío = automático)"></td>
       ${KEYS.map(num).join('')}
       <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</td>
       <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
@@ -261,13 +282,16 @@ function renderReview() {
     <div class="row">
       <label class="f">Fecha (sábado)<input type="date" id="rDate" value="${esc(R.date)}"></label>
       <label class="f">Temporada<input id="rSeason" value="${esc(R.season)}" maxlength="40"></label>
-      <label class="f">Ataques posibles en el periodo<input type="number" id="rPoss" value="${R.possibleAttacks}" style="width:90px"></label>
-      <span class="muted">Comparando con: ${prev ? esc(prev.date) : 'nada (primer registro de la temporada)'}</span>
+      <label class="f">Semana de la temporada<input type="number" id="rWeek" min="1" max="60" value="${R.weekNo}" style="width:90px"></label>
+      <span class="muted">${prev ? `Comparando con ${esc(prev.date)} (semana ${prev.weekNo ?? '?'}). Esta carga suma ${R.weekNo - (prev.weekNo ?? 0)} semana(s).`
+        : `Primera carga de la temporada: se guarda como <b>línea base acumulada</b> de las semanas 1 a ${R.weekNo}, sin diferencial semanal. Los ataques posibles son ${R.perWeek} × ${R.weekNo} = ${R.perWeek * R.weekNo}.`}</span>
     </div>
-    ${missing.length ? `<p class="badge warn">No aparecen en estas capturas: ${missing.map(esc).join(', ')}</p>` : ''}
+    ${R.weekGuessed ? `<p class="muted">Semana estimada con el máximo de ataques de las capturas (${Math.max(0, ...R.items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)))} ÷ ${R.perWeek}). Corrígela si no es la semana real.</p>` : ''}
+    ${R.weekNo - (prev?.weekNo ?? 0) < 1 ? `<p class="err-msg">La semana debe ser mayor que la del registro anterior (${prev?.weekNo}).</p>` : ''}
+    ${missing.length ? `<p class="badge warn">No aparecen en estas capturas y se marcarán como retirados: ${missing.map(esc).join(', ')}</p>` : ''}
   </div>
   <div class="card tablewrap"><table>
-    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th>
+    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th><th>Sem.</th>
       <th colspan="3" class="grp">Ataque W / D / L</th><th colspan="3" class="grp">Defensa W / D / L</th><th class="l">Revisar</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table></div>
   <div class="row"><button class="primary" id="save">Guardar ${R.items.length} jugadores</button><button id="cancel">Descartar</button><span id="saveMsg"></span></div>`;
@@ -276,11 +300,12 @@ function renderReview() {
     const t = e.target;
     if (t.id === 'rDate') { R.date = t.value; return renderReview(); }
     if (t.id === 'rSeason') { R.season = t.value.trim(); return renderReview(); }
-    if (t.id === 'rPoss') { R.possibleAttacks = +t.value || 0; return; }
+    if (t.id === 'rWeek') { R.weekNo = Math.max(1, +t.value | 0); R.weekGuessed = false; return renderReview(); }
     if (t.dataset.i == null) return;
     const it = R.items[+t.dataset.i], k = t.dataset.k;
     if (k === 'name') it.name = t.value.trim();
     else if (k === 'playerId') { it.playerId = t.value; it.exact = true; if (t.value) it.name = playerMap()[t.value].name; }
+    else if (k === 'weeks') it.weeks = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
     else it[k] = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
     renderReview();
   };
@@ -294,8 +319,10 @@ function renderReview() {
 
 async function saveReview() {
   const R = state.review;
+  const prev = prevSnapForReview();
   const msg = $('#saveMsg');
   if (R.items.some(it => KEYS.some(k => it[k] == null))) { msg.innerHTML = '<span class="err-msg">Completa los números que faltan.</span>'; return; }
+  if (R.weekNo - (prev?.weekNo ?? 0) < 1) { msg.innerHTML = '<span class="err-msg">La semana debe ser mayor que la del registro anterior.</span>'; return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(R.date) || !R.season) { msg.innerHTML = '<span class="err-msg">Revisa fecha y temporada.</span>'; return; }
   const ids = R.items.map(i => i.playerId).filter(Boolean);
   if (new Set(ids).size !== ids.length) { msg.innerHTML = '<span class="err-msg">Hay dos filas asignadas al mismo jugador.</span>'; return; }
@@ -315,9 +342,13 @@ async function saveReview() {
         if (extra.length || it.name !== p.name)
           await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
       }
-      entries[pid] = { name: it.name, rank: it.rank ?? null, ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
+      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
     }
-    await state.store.saveSnapshot(cid, { date: R.date, season: R.season, possibleAttacks: R.possibleAttacks | 0, entries });
+    const snap = { date: R.date, season: R.season, weekNo: R.weekNo, possibleAttacks: R.perWeek * (R.weekNo - (prev?.weekNo ?? 0)), entries };
+    await state.store.saveSnapshot(cid, snap);
+    // retirados: estaban en el registro anterior y ya no aparecen; los presentes quedan activos
+    for (const pid of retiredIn(snap, prev)) if (pm[pid]?.active !== false) await state.store.savePlayer(cid, { ...pm[pid], active: false });
+    for (const pid of Object.keys(entries)) if (pm[pid] && pm[pid].active === false) await state.store.savePlayer(cid, { ...pm[pid], active: true });
     state.review = null; main().onchange = main().onclick = null;
     await reloadData();
     state.tab = 'weeks';
@@ -331,7 +362,7 @@ async function saveReview() {
 // ---------- Tablas (temporada / semana) ----------
 let sortBy = { key: 'atkWr', dir: -1 };
 function statsTable(rows, { flags = false } = {}) {
-  const cols = [['name', 'Jugador', 'l'], ['rank', 'Rango'], ['ow', 'W'], ['od', 'D'], ['ol', 'L'], ['undone', 'No hechos'],
+  const cols = [['name', 'Jugador', 'l'], ['rank', 'Rango'], ['weeks', 'Sem.'], ['ow', 'W'], ['od', 'D'], ['ol', 'L'], ['undone', 'No hechos'],
     ['dw', 'W'], ['dd', 'D'], ['dl', 'L'], ['atkWr', 'WR ataque'], ['defWr', 'WR defensa'], ['atk', 'Ataques'], ['participation', 'Participación']];
   const s = [...rows].sort((a, b) => {
     const x = a[sortBy.key], y = b[sortBy.key];
@@ -339,10 +370,10 @@ function statsTable(rows, { flags = false } = {}) {
   });
   const worst = worstPlayer(rows);
   return `<div class="tablewrap"><table class="stats">
-    <thead><tr><th></th><th></th><th colspan="4" class="grp">Ataques</th><th colspan="3" class="grp">Defensas</th><th colspan="4"></th>${flags ? '<th></th>' : ''}</tr>
+    <thead><tr><th></th><th></th><th></th><th colspan="4" class="grp">Ataques</th><th colspan="3" class="grp">Defensas</th><th colspan="4"></th>${flags ? '<th></th>' : ''}</tr>
     <tr>${cols.map(([k, t, c]) => `<th class="${c || ''}" data-sort="${k}">${t}${sortBy.key === k ? (sortBy.dir < 0 ? ' ▼' : ' ▲') : ''}</th>`).join('')}${flags ? '<th></th>' : ''}</tr></thead>
     <tbody>${s.map(r => `<tr class="${r === worst ? 'worst' : ''}">
-      <td class="l">${esc(r.name)}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td>
+      <td class="l">${esc(r.name)}${r.retired ? ' <span class="badge bad">Retirado</span>' : ''}${r.joined ? ` <span class="badge warn" title="Entró el ${esc(r.joined)}">Nuevo</span>` : ''}</td><td>${r.rank != null ? 'S.Rank.' + r.rank : ''}</td><td>${r.weeks ?? ''}</td>
       <td>${r.ow}</td><td>${r.od}</td><td>${r.ol}</td><td>${r.undone}</td><td>${r.dw}</td><td>${r.dd}</td><td>${r.dl}</td>
       <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.atk}</td>
       <td style="${heat(r.participation)}">${pct(r.participation)}</td>
@@ -374,11 +405,11 @@ function renderSeason() {
   if (!state.snapshots.length) { main().innerHTML = empty(); return; }
   const seasons = [...new Set(state.snapshots.map(s => s.season))];
   if (!seasons.includes(seasonSel)) seasonSel = latestSnap().season;
-  const rows = seasonTable(state.snapshots, seasonSel, playerMap());
+  const rows = seasonTable(state.snapshots, seasonSel, playerMap(), perWeek());
   const snaps = state.snapshots.filter(s => s.season === seasonSel);
   main().innerHTML = `<div class="card row">
       <label class="f">Temporada<select id="season">${seasons.map(s => `<option ${s === seasonSel ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
-      <span class="muted">Acumulado al ${esc(snaps[snaps.length - 1].date)} · ${snaps.length} semana(s) · ${rows.length} jugadores</span>
+      <span class="muted">Fichas posibles por jugador = ${state.clan.settings?.attacksPerWeek ?? PER_WEEK} × semanas activas. Acumulado al ${esc(snaps[snaps.length - 1].date)} · ${snaps.length} semana(s) · ${rows.length} jugadores</span>
       <span class="spacer"></span><button id="csv">Exportar CSV</button></div>
     ${worstCard(rows, 'El más malo de la temporada')}
     <div class="card">${statsTable(rows)}</div>`;
@@ -393,10 +424,10 @@ function renderWeeks() {
   const snap = state.snapshots.find(s => s.date === weekSel) || latestSnap();
   weekSel = snap.date;
   const prev = previousSnapshot(state.snapshots, snap);
-  const rows = weekTable(state.snapshots, snap, playerMap());
+  const rows = weekTable(state.snapshots, snap, playerMap(), perWeek());
   main().innerHTML = `<div class="card row">
-      <label class="f">Semana<select id="week">${[...state.snapshots].reverse().map(s => `<option value="${esc(s.date)}" ${s.date === weekSel ? 'selected' : ''}>${esc(s.date)} · ${esc(s.season)}</option>`).join('')}</select></label>
-      <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}` : 'Primer registro de la temporada: se muestra el acumulado'} · ${snap.possibleAttacks} ataques posibles</span>
+      <label class="f">Semana<select id="week">${[...state.snapshots].reverse().map(s => `<option value="${esc(s.date)}" ${s.date === weekSel ? 'selected' : ''}>${esc(s.date)} · ${esc(s.season)}${s.weekNo ? ' · sem. ' + s.weekNo : ''}</option>`).join('')}</select></label>
+      <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}` : `Línea base: acumulado de las semanas 1 a ${snap.weekNo ?? '?'} (no es una semana suelta)`}</span>
       <span class="spacer"></span><button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
     ${worstCard(rows, 'El más malo de la semana')}
     <div class="card">${statsTable(rows, { flags: true })}</div>`;
@@ -460,7 +491,7 @@ async function renderClan() {
   if ($('#pub')) {
     $('#pub').onclick = async () => {
       const season = latestSnap().season;
-      const ranking = seasonTable(state.snapshots, season, playerMap()).sort((x, y) => (y.atkWr ?? -1) - (x.atkWr ?? -1)).slice(0, 100)
+      const ranking = seasonTable(state.snapshots, season, playerMap(), perWeek()).filter(r => !r.retired).sort((x, y) => (y.atkWr ?? -1) - (x.atkWr ?? -1)).slice(0, 100)
         .map(r => ({ name: r.name, rank: r.rank ?? null, atkWr: r.atkWr == null ? null : +r.atkWr.toFixed(3), defWr: r.defWr == null ? null : +r.defWr.toFixed(3), participation: r.participation == null ? null : +r.participation.toFixed(3) }));
       await state.store.publishClan(c.id, { name: c.name, season, lastDate: latestSnap().date, playerCount: ranking.length, ranking });
       $('#pubMsg').textContent = 'Publicado.';

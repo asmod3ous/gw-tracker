@@ -116,9 +116,10 @@ service cloud.firestore {
         allow read: if canRead(clanId);
         allow create, update: if canEdit(clanId)
           && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && request.resource.data.keys().hasOnly(['date', 'season', 'possibleAttacks', 'entries', 'createdBy', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['date', 'season', 'weekNo', 'possibleAttacks', 'entries', 'createdBy', 'updatedAt'])
           && request.resource.data.date == date
           && str(request.resource.data.season, 40)
+          && request.resource.data.weekNo is int && request.resource.data.weekNo >= 1 && request.resource.data.weekNo <= 60
           && request.resource.data.possibleAttacks is int
           && request.resource.data.possibleAttacks >= 0 && request.resource.data.possibleAttacks <= 500
           && request.resource.data.entries is map

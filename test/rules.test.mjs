@@ -4,7 +4,7 @@ import { doc, getDoc, setDoc, getDocs, collection, writeBatch, updateDoc, delete
 const env = await initializeTestEnvironment({ projectId: 'gwt-test', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 } });
 let pass = 0, fail = 0;
 const t = async (name, p) => { try { await p; pass++; console.log('ok  ', name); } catch (e) { fail++; console.log('FAIL', name, '->', String(e.message).split('\n')[0]); } };
-const snap = (date) => ({ date, season: 'T1', possibleAttacks: 9, entries: { p1: { name: 'A', rank: 20, ow: 1, od: 0, ol: 0, dw: 0, dd: 0, dl: 0 } }, createdBy: 'ana', updatedAt: new Date() });
+const snap = (date) => ({ date, season: 'T1', weekNo: 4, possibleAttacks: 36, entries: { p1: { name: 'A', rank: 20, ow: 1, od: 0, ol: 0, dw: 0, dd: 0, dl: 0 } }, createdBy: 'ana', updatedAt: new Date() });
 
 await env.withSecurityRulesDisabled(async ctx => {
   const d = ctx.firestore();
@@ -70,6 +70,8 @@ await t('NO auto-promoverse a editor', assertFails(updateDoc(doc(eve, 'clans/A/m
 await t('owner acepta como viewer', assertSucceeds(updateDoc(doc(ana, 'clans/A/members/eve'), { role: 'viewer' })));
 await t('viewer lee su clan', assertSucceeds(getDocs(collection(eve, 'clans/A/snapshots'))));
 await t('viewer NO escribe', assertFails(setDoc(doc(eve, 'clans/A/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'eve' })));
+await t('snapshot sin weekNo es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), (({ weekNo, ...r }) => r)(snap('2026-12-12')))));
+await t('snapshot con weekNo 0 es rechazado', assertFails(setDoc(doc(ana, 'clans/A/snapshots/2026-12-12'), { ...snap('2026-12-12'), weekNo: 0 })));
 await t('owner guarda snapshot', assertSucceeds(setDoc(doc(ana, 'clans/A/snapshots/2026-12-05'), snap('2026-12-05'))));
 console.log(`\n${pass} ok, ${fail} fallan`);
 await env.cleanup(); process.exit(fail ? 1 : 0);
