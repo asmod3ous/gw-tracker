@@ -43,7 +43,8 @@ const ROLE_NAMES = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pendin
 function renderWho() {
   if (state.store.mode === 'local') return;
   const g = state.glob;
-  const acct = g.admin ? ['Admin global', 'ok'] : g.viewer ? ['Lector global', 'warn'] : ['Usuario', ''];
+  const acct = g.error ? ['Usuario (no pude leer tu rol: ' + g.error + '; ¿reglas sin publicar?)', 'bad']
+    : g.admin ? ['Admin global', 'ok'] : g.viewer ? ['Lector global', 'warn'] : ['Usuario', ''];
   const c = state.clan;
   const mine = c && !state.clans.find(x => x.id === c.id)?.global;
   const clanRole = c ? (mine ? ROLE_NAMES[c.role] : 'solo lectura (acceso global)') : '';

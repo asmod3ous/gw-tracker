@@ -156,11 +156,10 @@ class FirebaseStore {
   async globalRole() {
     if (this._g) return this._g;
     const { getDoc } = this.F;
-    const [a, v] = await Promise.all([
-      getDoc(this._d('admins', this.uid)).catch(() => null),
-      getDoc(this._d('globalViewers', this.uid)).catch(() => null),
-    ]);
-    return (this._g = { admin: !!a?.exists(), viewer: !!v?.exists() });
+    let error = null;
+    const safe = p => p.catch(e => { error = e.code || e.message; console.error('globalRole:', e); return null; });
+    const [a, v] = await Promise.all([safe(getDoc(this._d('admins', this.uid))), safe(getDoc(this._d('globalViewers', this.uid)))]);
+    return (this._g = { admin: !!a?.exists(), viewer: !!v?.exists(), error });
   }
   async listAllClans() {
     const s = await this.F.getDocs(this._c('clans'));
