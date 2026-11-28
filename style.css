@@ -45,3 +45,6 @@ label.f { display:flex; flex-direction:column; gap:4px; font-size:12px; color:va
 code { background:#212a40; padding:2px 6px; border-radius:4px; }
 
 [hidden] { display: none !important; }
+
+#diag { max-width:1400px; margin:0 auto; padding:0 16px; }
+#diag pre { background:#212a40; padding:10px; border-radius:6px; overflow-x:auto; }

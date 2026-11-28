@@ -27,7 +27,7 @@ async function boot() {
     state.user = user;
     renderAuth();
     if (!user) return renderLogin();
-    if (state.store.mode === 'firebase') { await state.store.registerProfile().catch(console.error); state.glob = await state.store.globalRole(); }
+    if (state.store.mode === 'firebase') { await state.store.registerProfile().catch(console.error); state.glob = await state.store.globalRole(); renderDiag(); }
     await loadClans();
   });
   $('#tabs').addEventListener('click', e => {
@@ -39,6 +39,22 @@ async function boot() {
   $('#clanSelect').addEventListener('change', e => e.target.value === '__new' ? renderNoClan() : openClan(e.target.value));
 }
 
+function renderDiag() {
+  const g = state.glob, el = $('#diag');
+  if (!el) return;
+  if (state.store.mode !== 'firebase' || !state.user) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<summary>Diagnóstico de cuenta</summary><pre>proyecto: ${esc(g.project)}
+correo: ${esc(g.email || state.user.email)}
+UID de la app: ${esc(g.uid || state.user.uid)}
+documento leído: ${esc(g.path)}
+leído desde el servidor: ${g.fromServer ? 'sí' : 'no'}
+admins existe: ${g.admin ? 'SÍ' : 'no'}
+lector global: ${g.viewer ? 'sí' : 'no'}
+error: ${esc(g.error || 'ninguno')}</pre>
+<button id="diagRetry">Volver a comprobar</button>`;
+  $('#diagRetry').onclick = async () => { state.store._g = null; state.glob = await state.store.globalRole(); renderWho(); renderDiag(); document.querySelector('#tabs [data-tab=admin]').hidden = !state.glob.admin; };
+}
 const ROLE_NAMES = { owner: 'Dueño', editor: 'Editor', viewer: 'Lector', pending: 'Pendiente' };
 function renderWho() {
   if (state.store.mode === 'local') return;

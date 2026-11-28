@@ -49,8 +49,8 @@ class LocalStore {
   async globalRole() {
     if (this._g) return this._g;
     const { getDoc } = this.F;
-    const g = { admin: false, viewer: false, error: null, uid: this.uid };
-    try { g.admin = (await getDoc(this._d('admins', this.uid))).exists(); }
+    const g = { admin: false, viewer: false, error: null, uid: this.uid, email: this.auth.currentUser?.email, project: firebaseConfig.projectId, path: 'admins/' + this.uid, fromServer: false };
+    try { const r = await this.F.getDocFromServer(this._d('admins', this.uid)); g.fromServer = true; g.admin = r.exists(); }
     catch (e) { g.error = 'admins: ' + (e.code || e.message); console.error('globalRole admins:', e); }
     // el rol de lector solo importa si no es admin (el admin ya lo ve todo)
     if (!g.admin) {
