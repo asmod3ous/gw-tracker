@@ -1,4 +1,4 @@
-import { createStore } from './store.js';
+import { createStore, clanKey } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
@@ -151,15 +151,23 @@ function renderNoClan(code = '') {
   $('#tabs').hidden = true;
   main().innerHTML = `<div class="grid2">
     <div class="card"><h2>Crear clan</h2><p class="muted">Serás el dueño y podrás invitar a otros.</p>
-      <div class="row"><input id="newName" placeholder="Nombre del clan" maxlength="60"><button class="primary" id="create">Crear</button></div></div>
+      <div class="row"><input id="newName" placeholder="Nombre del clan" maxlength="60"><button class="primary" id="create">Crear</button></div>
+      <p class="muted">Si tu clan ya existe en la app, no lo crees de nuevo: pide el código al dueño y únete.</p><p id="createMsg" class="err-msg"></p></div>
     <div class="card"><h2>Unirme a un clan</h2><p class="muted">Pega el código que te pasó el dueño. Quedarás pendiente hasta que te acepte.</p>
       <div class="row"><input id="code" placeholder="Código del clan" value="${esc(code)}"><button id="join">Solicitar</button></div>
       <p id="joinMsg"></p></div></div>`;
   $('#create').onclick = async () => {
     const n = $('#newName').value.trim(); if (!n) return;
-    const id = await state.store.createClan(n);
-    localStorage.setItem('gwt.clan', id);
-    await loadClans();
+    const btn = $('#create'), msg = $('#createMsg');
+    // evita clanes repetidos: compara sin mayúsculas ni tildes contra los clanes que ya ves
+    const dup = state.clans.find(c => clanKey(c.name) === clanKey(n));
+    if (dup) { msg.textContent = t('Ya existe el clan “{n}” en tu lista. Ábrelo desde el selector de arriba en vez de crear otro.', { n: dup.name }); return; }
+    btn.disabled = true; msg.textContent = '';
+    try {
+      const id = await state.store.createClan(n);
+      localStorage.setItem('gwt.clan', id);
+      await loadClans();
+    } catch (e) { console.error(e); msg.textContent = e.message; btn.disabled = false; }
   };
   $('#join').onclick = async () => {
     try {
@@ -668,6 +676,10 @@ async function renderClan() {
     ${canEdit() ? `<div class="card"><h2>Pantalla pública</h2>
       <p class="muted">Publica un ranking resumido (nombres de jugadores, rango y winrates de la temporada) visible para cualquiera en <code>?public</code>, sin login. Es opcional y puedes retirarlo cuando quieras.</p>
       <div class="row"><button id="pub" ${state.snapshots.length ? '' : 'disabled'}>Publicar / actualizar</button><button class="danger" id="unpub">Retirar</button><span id="pubMsg" class="muted"></span></div></div>` : ''}
+    ${isOwner() || c.manager ? `<div class="card"><h2>Administrar clan</h2>
+      <div class="row"><button id="clanRename">Renombrar clan</button>${isOwner() || state.glob.admin ? '<button class="danger" id="clanDelete">Eliminar clan</button>' : ''}</div>
+      <p class="muted">Eliminar borra el clan con todos sus jugadores, registros y miembros. No se puede deshacer.${state.glob.admin ? ' Para unir un clan duplicado con el original usa <b>Fusionar</b> en la pestaña Admin.' : ''}</p>
+      <p id="clanMsg" class="err-msg"></p></div>` : ''}
   </div>
   ${members.length ? `<div class="card tablewrap"><h2>Miembros</h2><table><thead><tr><th class="l">Nick</th>${state.glob.admin ? '<th class="l">Nombre real (solo admin)</th><th class="l">Correo (solo admin)</th>' : ''}<th class="l">Rol</th><th></th></tr></thead><tbody>
     ${members.sort((a, b) => (a.role === 'pending' ? -1 : 0) - (b.role === 'pending' ? -1 : 0)).map(m => `<tr>
@@ -692,6 +704,8 @@ async function renderClan() {
     await state.store.setNick(n); state.nick = n; renderWho(); renderClan();
   };
   if ($('#copy')) $('#copy').onclick = () => navigator.clipboard.writeText(link);
+  if ($('#clanRename')) $('#clanRename').onclick = () => promptRenameClan(c).then(ok => ok && renderClan()).catch(e => { console.error(e); $('#clanMsg').textContent = e.message; });
+  if ($('#clanDelete')) $('#clanDelete').onclick = () => confirmDeleteClan(c).then(ok => ok && loadClans()).catch(e => { console.error(e); $('#clanMsg').textContent = e.message; });
   if ($('#openJoin')) $('#openJoin').onchange = async e => { c.settings = { ...(c.settings || {}), openJoin: e.target.checked }; await state.store.updateClanSettings(c.id, c.settings); };
   $('#apw').onchange = async e => { c.settings = { ...(c.settings || {}), attacksPerWeek: Math.max(0, +e.target.value | 0) }; await state.store.updateClanSettings(c.id, c.settings); };
   main().querySelectorAll('select[data-uid]').forEach(s => s.onchange = () => state.store.setMemberRole(c.id, s.dataset.uid, s.value));
@@ -782,15 +796,74 @@ async function renderCommunity() {
   };
 }
 
+// ---------- Renombrar / eliminar / fusionar clanes ----------
+/** Pide el nuevo nombre; avisa si ya hay otro clan con el mismo nombre. Devuelve true si cambió. */
+async function promptRenameClan(c) {
+  const n = (prompt(t('Nuevo nombre del clan'), c.name) || '').trim().slice(0, 60);
+  if (!n || n === c.name) return false;
+  const dup = state.clans.find(x => x.id !== c.id && clanKey(x.name) === clanKey(n));
+  if (dup && !confirm(t('Ya hay otro clan llamado “{n}”. ¿Usar el mismo nombre de todas formas?', { n: dup.name }))) return false;
+  await state.store.renameClan(c.id, n);
+  c.name = n;
+  const mine = state.clans.find(x => x.id === c.id); if (mine) mine.name = n;
+  if (state.clan?.id === c.id) state.clan.name = n;
+  const opt = [...document.querySelectorAll('#clanSelect option')].find(o => o.value === c.id); if (opt) opt.textContent = n;
+  renderWho();
+  return true;
+}
+/** Confirmación fuerte: hay que escribir el nombre del clan. */
+async function confirmDeleteClan(c, stats) {
+  stats ||= await state.store.clanStats(c.id).catch(() => null);
+  const detail = stats ? t('Tiene {m} miembro(s), {p} jugador(es) y {s} registro(s).', { m: stats.members.length, p: stats.players, s: stats.snapshots }) : '';
+  const typed = prompt(t('Vas a ELIMINAR el clan “{n}” (código {id}). {d} Esto no se puede deshacer. Escribe el nombre del clan para confirmar:', { n: c.name, id: c.id, d: detail }));
+  if (typed == null) return false;
+  if (typed.trim() !== c.name) { alert(t('El nombre no coincide. No se borró nada.')); return false; }
+  await state.store.deleteClan(c.id);
+  if (localStorage.getItem('gwt.clan') === c.id) localStorage.removeItem('gwt.clan');
+  if (state.clan?.id === c.id) state.clan = null;
+  return true;
+}
+/** Recarga la lista de clanes y vuelve a la pestaña Admin (loadClans abre un clan y cambia de pestaña). */
+async function reloadToAdmin() {
+  await loadClans();
+  if (!state.clan) return; // sin clanes: queda la pantalla de crear/unirse
+  state.tab = 'admin';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === 'admin'));
+  await renderAdmin();
+}
+
 // ---------- Admin global ----------
 async function renderAdmin() {
   main().onchange = main().onclick = null;
+  main().innerHTML = '<p class="muted">Cargando…</p>';
   const [viewers, users, clans] = await Promise.all([state.store.listGlobalViewers(), state.store.listUsers(), state.store.listAllClans()]);
+  const stats = Object.fromEntries(await Promise.all(clans.map(async c => [c.id, await state.store.clanStats(c.id).catch(e => ({ error: e.code || e.message }))])));
+  const byKey = {}; for (const c of clans) (byKey[clanKey(c.name)] ||= []).push(c.id);
+  clans.sort((a, b) => clanKey(a.name).localeCompare(clanKey(b.name)) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  const userBy = Object.fromEntries(users.map(u => [u.uid, u]));
+  const fmtDate = ms => ms ? new Date(ms).toISOString().slice(0, 10) : '–';
+  const owners = st => (st.members || []).filter(m => m.role === 'owner').map(m => m.nick || userBy[m.uid]?.nick || '—').join(', ') || '—';
+  const clanOpts = sel => clans.map(c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)} · ${esc(c.id.slice(0, 6))}</option>`).join('');
   const vset = new Set(viewers.map(v => v.uid));
   const cand = users.filter(u => !vset.has(u.uid) && u.uid !== state.user.uid).sort((x, y) => (x.email || '').localeCompare(y.email || ''));
   main().innerHTML = `<div class="card"><h2>Administración</h2>
       <p class="muted">Eres administrador global: ves todos los clanes (solo lectura en los que no son tuyos) y decides quién más puede verlos.</p>
       <p><b>${clans.length}</b> clanes registrados. Elígelos en el selector de arriba.</p></div>
+    <div class="card tablewrap"><h2>Clanes</h2>
+      <p class="muted">Renombra, elimina o fusiona clanes. Los nombres repetidos (sin distinguir mayúsculas) se marcan como posible duplicado: revisa miembros, jugadores y registros para saber cuál es el original antes de borrar.</p>
+      <table><thead><tr><th class="l">Nombre</th><th class="l">Código</th><th class="l">Dueño(s)</th><th>Miembros</th><th>Jugadores</th><th>Registros</th><th class="l">Último registro</th><th class="l">Creado</th><th></th></tr></thead><tbody>
+      ${clans.map(c => { const st = stats[c.id] || {}; const dup = byKey[clanKey(c.name)].length > 1;
+        return `<tr><td class="l">${esc(c.name)}${dup ? ' <span class="badge warn">posible duplicado</span>' : ''}${st.communityId ? ' <span class="badge">en comunidad</span>' : ''}</td>
+        <td class="l"><code>${esc(c.id)}</code></td>
+        ${st.error ? `<td class="l err-msg" colspan="6">${esc(st.error)}</td>` : `<td class="l">${esc(owners(st))}</td><td>${st.members.length}</td><td>${st.players}</td><td>${st.snapshots}</td><td class="l">${esc(st.lastDate || '–')}</td><td class="l">${fmtDate(c.createdAt)}</td>`}
+        <td><div class="row" style="gap:6px;flex-wrap:nowrap"><button data-cren="${esc(c.id)}">Renombrar</button><button class="danger" data-cdel="${esc(c.id)}">Eliminar</button></div></td></tr>`; }).join('') || '<tr><td class="l muted" colspan="9">No hay clanes.</td></tr>'}
+      </tbody></table>
+      <h3>Fusionar clanes</h3>
+      <p class="muted">Mueve jugadores, registros (capturas) y miembros del clan duplicado al clan que se queda, y después borra el duplicado. Los jugadores con el mismo nombre se unen; si ambos clanes tienen un registro de la misma fecha, se conservan los datos del clan que se queda y se agregan los jugadores que falten.</p>
+      <div class="row"><label class="f">Duplicado (se borra)<select id="mergeSrc"><option value="">Elegir…</option>${clanOpts()}</select></label>
+        <label class="f">Se queda (destino)<select id="mergeDst"><option value="">Elegir…</option>${clanOpts()}</select></label>
+        <button class="primary" id="mergeGo">Fusionar</button></div>
+      <p id="clanAdmMsg" class="muted"></p></div>
     <div class="card"><h2>Privacidad</h2>
       <p class="muted">Los miembros de un clan solo muestran su nick. Si hay miembros creados antes de este cambio, este botón borra de su ficha el correo y el nombre real (siguen guardados solo en el perfil privado de cada usuario, que solo tú puedes leer).</p>
       <div class="row"><button class="primary" id="clean">Limpiar datos personales de los clanes</button><span id="cleanMsg" class="muted"></span></div></div>
@@ -800,7 +873,28 @@ async function renderAdmin() {
       </tbody></table>
       <div class="row" style="margin-top:12px"><select id="addSel" style="min-width:260px"><option value="">Elegir usuario (debe haber iniciado sesión alguna vez)…</option>
         ${cand.map(u => `<option value="${esc(u.uid)}">${esc(u.nick || '—')} · ${esc(u.email)}</option>`).join('')}</select><button class="primary" id="add">Dar acceso de lectura</button></div></div>`;
+  const clanMsg = (m, bad) => { const el = $('#clanAdmMsg'); if (el) { el.textContent = m; el.className = bad ? 'err-msg' : 'muted'; } };
   main().onclick = async e => {
+    const ren = e.target.closest('[data-cren]'), del = e.target.closest('[data-cdel]');
+    try {
+      if (ren) { const c = clans.find(x => x.id === ren.dataset.cren); if (await promptRenameClan(c)) await reloadToAdmin(); return; }
+      if (del) { const c = clans.find(x => x.id === del.dataset.cdel); if (await confirmDeleteClan(c, stats[c.id]?.error ? null : stats[c.id])) await reloadToAdmin(); return; }
+      if (e.target.id === 'mergeGo') {
+        const src = clans.find(x => x.id === $('#mergeSrc').value), dst = clans.find(x => x.id === $('#mergeDst').value);
+        if (!src || !dst) return clanMsg(t('Elige el clan duplicado y el clan que se queda.'), true);
+        if (src.id === dst.id) return clanMsg(t('Elige dos clanes distintos.'), true);
+        const a = stats[src.id] || {}, b = stats[dst.id] || {};
+        const line = (c, st) => t('“{n}” ({id}): {m} miembro(s), {p} jugador(es), {s} registro(s)', { n: c.name, id: c.id.slice(0, 6), m: st.members?.length ?? '?', p: st.players ?? '?', s: st.snapshots ?? '?' });
+        if (!confirm(t('¿Fusionar?') + '\n\n' + t('Se borra:') + ' ' + line(src, a) + '\n' + t('Se queda:') + ' ' + line(dst, b) + '\n\n' + t('Todo lo del primero pasa al segundo y el primero se elimina. No se puede deshacer.'))) return;
+        $('#mergeGo').disabled = true; clanMsg(t('Fusionando…'));
+        const r = await state.store.mergeClans(src.id, dst.id, step => clanMsg(t('Fusionando…') + ' ' + step));
+        clanMsg(t('Listo: {p} jugador(es) ({n} nuevos), {s} registro(s) y {m} miembro(s) movidos a “{d}”.', { p: r.players, n: r.newPlayers, s: r.snapshots, m: r.members, d: dst.name }));
+        if (localStorage.getItem('gwt.clan') === src.id) localStorage.setItem('gwt.clan', dst.id);
+        const keep = $('#clanAdmMsg').textContent;
+        await reloadToAdmin(); clanMsg(keep);
+        return;
+      }
+    } catch (err) { console.error(err); clanMsg(err.message, true); if ($('#mergeGo')) $('#mergeGo').disabled = false; return; }
     const rm = e.target.closest('[data-rm]');
     if (rm) { await state.store.removeGlobalViewer(rm.dataset.rm); renderAdmin(); }
     if (e.target.id === 'clean') {

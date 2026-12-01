@@ -1,5 +1,19 @@
 // Traducciones al inglés. Clave = texto exacto en español (sin espacios en los bordes).
 export const EN = {
+  // administración de clanes
+  'Administrar clan': 'Manage clan', 'Renombrar clan': 'Rename clan', 'Eliminar clan': 'Delete clan', 'Eliminar': 'Delete',
+  'Eliminar borra el clan con todos sus jugadores, registros y miembros. No se puede deshacer.': 'Deleting removes the clan with all its players, records and members. This cannot be undone.',
+  'Para unir un clan duplicado con el original usa': 'To join a duplicate clan with the original use', 'Fusionar': 'Merge', 'en la pestaña Admin.': 'in the Admin tab.',
+  'Si tu clan ya existe en la app, no lo crees de nuevo: pide el código al dueño y únete.': 'If your clan already exists in the app, do not create it again: ask the owner for the code and join.',
+  'Renombra, elimina o fusiona clanes. Los nombres repetidos (sin distinguir mayúsculas) se marcan como posible duplicado: revisa miembros, jugadores y registros para saber cuál es el original antes de borrar.': 'Rename, delete or merge clans. Repeated names (case-insensitive) are flagged as possible duplicates: check members, players and records to know which one is the original before deleting.',
+  'Código': 'Code', 'Dueño(s)': 'Owner(s)', 'Registros': 'Records', 'Último registro': 'Last record', 'Creado': 'Created',
+  'posible duplicado': 'possible duplicate', 'en comunidad': 'in community', 'No hay clanes.': 'No clans.', 'Fusionar clanes': 'Merge clans',
+  'Mueve jugadores, registros (capturas) y miembros del clan duplicado al clan que se queda, y después borra el duplicado. Los jugadores con el mismo nombre se unen; si ambos clanes tienen un registro de la misma fecha, se conservan los datos del clan que se queda y se agregan los jugadores que falten.': 'Moves players, records (screenshots) and members from the duplicate clan to the clan that stays, then deletes the duplicate. Players with the same name are joined; if both clans have a record for the same date, the data of the clan that stays is kept and missing players are added.',
+  'Duplicado (se borra)': 'Duplicate (deleted)', 'Se queda (destino)': 'Stays (target)', 'Elegir…': 'Choose…',
+  'Nuevo nombre del clan': 'New clan name', 'El nombre no coincide. No se borró nada.': 'The name does not match. Nothing was deleted.',
+  'Elige el clan duplicado y el clan que se queda.': 'Choose the duplicate clan and the clan that stays.', 'Elige dos clanes distintos.': 'Choose two different clans.',
+  '¿Fusionar?': 'Merge?', 'Se borra:': 'Deleted:', 'Se queda:': 'Stays:', 'Fusionando…': 'Merging…',
+  'Todo lo del primero pasa al segundo y el primero se elimina. No se puede deshacer.': 'Everything in the first one moves to the second and the first one is deleted. This cannot be undone.',
   // comunidades
   'Comunidad': 'Community', 'Clanes': 'Clans', 'Comunidades': 'Communities', 'Mi comunidad': 'My community', '(ninguna)': '(none)',
   'Una comunidad agrupa varios clanes bajo un administrador que los ve en conjunto. Solo tú puedes crear, renombrar o borrar comunidades y asignar sus administradores.': 'A community groups several clans under an administrator who sees them together. Only you can create, rename or delete communities and assign their administrators.',
@@ -125,6 +139,12 @@ export const EN = {
 const num = '([\\d.,]+%?)';
 const W = (a) => a; // marcador de legibilidad
 export const PATTERNS = [
+  [/^Ya existe el clan “(.+)” en tu lista\. Ábrelo desde el selector de arriba en vez de crear otro\.$/, n => `The clan “${n}” is already in your list. Open it from the selector above instead of creating another one.`],
+  [/^Ya hay otro clan llamado “(.+)”\. ¿Usar el mismo nombre de todas formas\?$/, n => `There is already another clan called “${n}”. Use the same name anyway?`],
+  [/^Tiene (\d+) miembro\(s\), (\d+) jugador\(es\) y (\d+) registro\(s\)\.$/, (m, p, r) => `It has ${m} member(s), ${p} player(s) and ${r} record(s).`],
+  [/^Vas a ELIMINAR el clan “(.+)” \(código (\S+)\)\. (.*) Esto no se puede deshacer\. Escribe el nombre del clan para confirmar:$/, (n, id, d) => `You are about to DELETE the clan “${n}” (code ${id}). ${d} This cannot be undone. Type the clan name to confirm:`],
+  [/^“(.+)” \((\S+)\): (\S+) miembro\(s\), (\S+) jugador\(es\), (\S+) registro\(s\)$/, (n, id, m, p, r) => `“${n}” (${id}): ${m} member(s), ${p} player(s), ${r} record(s)`],
+  [/^Listo: (\d+) jugador\(es\) \((\d+) nuevos\), (\d+) registro\(s\) y (\d+) miembro\(s\) movidos a “(.+)”\.$/, (p, n, r, m, d) => `Done: ${p} player(s) (${n} new), ${r} record(s) and ${m} member(s) moved to “${d}”.`],
   [/^Acumulado al (\S+) · semana (\S+) · (\d+) registro\(s\) · (\d+) jugadores$/, (d, w, n, p) => `Cumulative as of ${d} · week ${w} · ${n} record(s) · ${p} players`],
   [/^([\d.,]+) pts · ataque (\d+)V (\d+)E (\d+)D \(([\d.,%]+)\) · defensa (\d+)V (\d+)E (\d+)D$/, (s, w, d, l, p, a, b, c) => `${s} pts · attack ${w}W ${d}D ${l}L (${p}) · defense ${a}W ${b}D ${c}L`],
   [/^([\d.,]+%) · (\d+)V (\d+)E (\d+)D esa semana$/, (p, w, d, l) => `${p} · ${w}W ${d}D ${l}L that week`],

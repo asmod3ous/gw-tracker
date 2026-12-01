@@ -42,7 +42,7 @@ await t('publico: owner escribe el suyo', assertSucceeds(setDoc(doc(ana, 'public
 await t('admin lista todos los clanes', assertSucceeds(getDocs(collection(gus, 'clans'))));
 await t('admin lee snapshots de cualquier clan', assertSucceeds(getDocs(collection(gus, 'clans/B/snapshots'))));
 await t('admin lee miembros de cualquier clan', assertSucceeds(getDocs(collection(gus, 'clans/B/members'))));
-await t('admin NO escribe snapshots ajenos', assertFails(setDoc(doc(gus, 'clans/B/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'gus' })));
+await t('admin escribe snapshots ajenos (fusión de clanes)', assertSucceeds(setDoc(doc(gus, 'clans/B/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'gus' })));
 await t('lector global lista clanes', assertSucceeds(getDocs(collection(vic, 'clans'))));
 await t('lector global lee snapshots ajenos', assertSucceeds(getDocs(collection(vic, 'clans/A/snapshots'))));
 await t('lector global NO escribe', assertFails(setDoc(doc(vic, 'clans/A/snapshots/2026-12-05'), { ...snap('2026-12-05'), createdBy: 'vic' })));
@@ -163,5 +163,42 @@ await t('super admin desenlaza clan', assertSucceeds(deleteDoc(doc(gus, 'clanLin
 await t('tras desenlazar, el admin pierde acceso', assertFails(getDocs(collection(as('eli'), 'clans/O/snapshots'))));
 await t('super admin borra comunidad', assertSucceeds(deleteDoc(doc(gus, 'communities/K3'))));
 await t('enlace con claves extra es rechazado', assertFails(setDoc(doc(gus, 'clanLinks/Z'), { communityId: 'K1', name: 'z', extra: 1 })));
+
+// --- administración de clanes: renombrar, fusionar, eliminar ---
+await env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  for (const [c, owner] of [['M1', 'mo'], ['M2', 'mo'], ['M3', 'ted']]) {
+    await setDoc(doc(d, 'clans', c), { name: 'morvack', createdBy: owner, settings: {} });
+    await setDoc(doc(d, 'clans', c, 'members', owner), { role: 'owner', nick: 'Mo', joinedAt: new Date() });
+    await setDoc(doc(d, 'clans', c, 'players', 'px'), { name: 'X', aliases: [], active: true });
+    await setDoc(doc(d, 'clans', c, 'snapshots', '2026-11-28'), snap('2026-11-28'));
+    await setDoc(doc(d, 'users', owner, 'clans', c), { name: 'morvack', joinedAt: new Date() });
+  }
+  await setDoc(doc(d, 'clans', 'M1', 'members', 'ed'), { role: 'editor', nick: 'Ed', joinedAt: new Date() });
+});
+const mo = as('mo'), ed = as('ed'), ted = as('ted');
+await t('clanes: owner renombra su clan', assertSucceeds(updateDoc(doc(mo, 'clans/M1'), { name: 'Morvack' })));
+await t('clanes: editor NO renombra', assertFails(updateDoc(doc(ed, 'clans/M1'), { name: 'X' })));
+await t('clanes: super admin renombra cualquier clan', assertSucceeds(updateDoc(doc(gus, 'clans/M3'), { name: 'Morvack 3' })));
+await t('clanes: editor NO borra el clan', assertFails(deleteDoc(doc(ed, 'clans/M1'))));
+await t('clanes: otro owner NO borra un clan ajeno', assertFails(deleteDoc(doc(ted, 'clans/M1'))));
+await t('clanes: lector global NO borra', assertFails(deleteDoc(doc(vic, 'clans/M1'))));
+await t('clanes: owner NO borra su ficha mientras el clan existe', assertFails(deleteDoc(doc(mo, 'clans/M2/members/mo'))));
+await t('clanes: owner borra jugadores y registros de su clan', assertSucceeds(Promise.all([deleteDoc(doc(mo, 'clans/M2/players/px')), deleteDoc(doc(mo, 'clans/M2/snapshots/2026-11-28'))])));
+await t('clanes: owner borra su clan', assertSucceeds(deleteDoc(doc(mo, 'clans/M2'))));
+await t('clanes: tras borrar, owner quita su ficha', assertSucceeds(deleteDoc(doc(mo, 'clans/M2/members/mo'))));
+await t('clanes: owner quita su índice', assertSucceeds(deleteDoc(doc(mo, 'users/mo/clans/M2'))));
+await t('fusión: admin agrega miembro al destino', assertSucceeds(setDoc(doc(gus, 'clans/M1/members/ted'), { role: 'owner', nick: 'Ted', joinedAt: new Date() })));
+await t('fusión: admin NO agrega miembro con datos personales', assertFails(setDoc(doc(gus, 'clans/M1/members/zz'), { role: 'viewer', nick: 'Z', email: 'z@x', joinedAt: new Date() })));
+await t('fusión: owner NO agrega miembros ajenos', assertFails(setDoc(doc(mo, 'clans/M1/members/zz'), { role: 'viewer', nick: 'Zeta', joinedAt: new Date() })));
+await t('fusión: admin escribe jugadores en el destino', assertSucceeds(setDoc(doc(gus, 'clans/M1/players/py'), { name: 'Y', aliases: [], active: true, createdAt: new Date() })));
+await t('fusión: admin escribe el índice del miembro', assertSucceeds(setDoc(doc(gus, 'users/ted/clans/M1'), { name: 'Morvack', joinedAt: new Date() })));
+await t('fusión: usuario NO escribe índice ajeno', assertFails(setDoc(doc(mo, 'users/ted/clans/M1'), { name: 'Morvack', joinedAt: new Date() })));
+await t('fusión: admin borra el duplicado', assertSucceeds((async () => {
+  const b = writeBatch(gus);
+  for (const p of ['clans/M3/players/px', 'clans/M3/snapshots/2026-11-28', 'clans/M3/members/ted', 'users/ted/clans/M3', 'clans/M3']) b.delete(doc(gus, p));
+  await b.commit(); })()));
+await t('fusión: el dueño del duplicado ahora ve el destino', assertSucceeds(getDocs(collection(ted, 'clans/M1/snapshots'))));
+await t('publico: admin actualiza el nombre publicado', assertSucceeds(updateDoc(doc(gus, 'publicClans/B'), { name: 'Clan B2' })));
 console.log(`\n${pass} ok, ${fail} fallan`);
 await env.cleanup(); process.exit(fail ? 1 : 0);
