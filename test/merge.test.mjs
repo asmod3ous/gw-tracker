@@ -1,0 +1,65 @@
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import { readFileSync } from 'fs';
+import * as F from 'firebase/firestore';
+import { FirebaseStore } from '../js/store.js';
+const { doc, setDoc, getDoc, getDocs, collection } = F;
+const env = await initializeTestEnvironment({ projectId: 'gwt-merge', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 } });
+const e = (n, ow) => ({ name: n, rank: 20, ow, od: 0, ol: 0, dw: 0, dd: 0, dl: 0 });
+await env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  await setDoc(doc(d, 'admins/gus'), { x: 1 });
+  await setDoc(doc(d, 'clans/ORIG'), { name: 'Morvack', createdBy: 'ana', settings: {} });
+  await setDoc(doc(d, 'clans/ORIG/members/ana'), { role: 'owner', nick: 'Ana', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/ORIG/members/bob'), { role: 'viewer', nick: 'Bob', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/ORIG/players/a1'), { name: 'Taiga195', aliases: [], active: true });
+  await setDoc(doc(d, 'clans/ORIG/snapshots/2026-11-28'), { date: '2026-11-28', season: 'T', weekNo: 4, possibleAttacks: 36, entries: { a1: e('Taiga195', 30) }, createdBy: 'ana', updatedAt: new Date() });
+  await setDoc(doc(d, 'clans/DUP'), { name: 'morvack', createdBy: 'bob', settings: {} });
+  await setDoc(doc(d, 'clans/DUP/members/bob'), { role: 'owner', nick: 'Bob', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/DUP/members/cy'), { role: 'editor', nick: 'Cy', joinedAt: new Date() });
+  await setDoc(doc(d, 'users/bob/clans/DUP'), { name: 'morvack', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/DUP/players/b1'), { name: 'taiga195', aliases: [], active: true });
+  await setDoc(doc(d, 'clans/DUP/players/a1'), { name: '4darkzero21', aliases: [], active: true }); // mismo id, otro jugador
+  await setDoc(doc(d, 'clans/DUP/snapshots/2026-11-28'), { date: '2026-11-28', season: 'T', weekNo: 4, possibleAttacks: 36, entries: { b1: e('taiga195', 5), a1: e('4darkzero21', 36) }, createdBy: 'bob', updatedAt: new Date() });
+  await setDoc(doc(d, 'clans/DUP/snapshots/2026-11-21'), { date: '2026-11-21', season: 'T', weekNo: 3, possibleAttacks: 27, entries: { a1: e('4darkzero21', 27) }, createdBy: 'bob', updatedAt: new Date() });
+});
+const mk = uid => { const s = Object.create(FirebaseStore.prototype); s.F = F; s.db = env.authenticatedContext(uid).firestore(); s.auth = { currentUser: { uid } }; return s; };
+const gus = mk('gus');
+const ok = (n, c) => { console.log(c ? 'ok  ' : 'FAIL', n); if (!c) process.exitCode = 1; };
+let fails = false;
+try { await mk('bob').mergeClans('DUP', 'ORIG'); ok('no-admin NO fusiona', false); } catch { ok('no-admin NO fusiona', true); }
+const r = await gus.mergeClans('DUP', 'ORIG');
+console.log(r);
+const g = {}; await env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore(); const out = g;
+  out.dup = (await getDoc(doc(d, 'clans/DUP'))).exists();
+  out.dupSubs = (await Promise.all(['players', 'snapshots', 'members'].map(k => getDocs(collection(d, 'clans/DUP/' + k))))).map(x => x.size);
+  out.players = (await getDocs(collection(d, 'clans/ORIG/players'))).docs.map(x => ({ id: x.id, ...x.data() }));
+  out.snaps = Object.fromEntries((await getDocs(collection(d, 'clans/ORIG/snapshots'))).docs.map(x => [x.id, x.data()]));
+  out.members = Object.fromEntries((await getDocs(collection(d, 'clans/ORIG/members'))).docs.map(x => [x.id, x.data().role]));
+  out.bobIdx = (await getDocs(collection(d, 'users/bob/clans'))).docs.map(x => x.id);
+  out.cyIdx = (await getDocs(collection(d, 'users/cy/clans'))).docs.map(x => x.id);
+  return out;
+});
+ok('duplicado borrado con todo', !g.dup && g.dupSubs.every(n => n === 0));
+ok('2 jugadores: Taiga unido, 4darkzero con id nuevo', g.players.length === 2 && g.players.some(p => p.name === '4darkzero21' && p.id !== 'a1'));
+const dark = g.players.find(p => p.name === '4darkzero21').id;
+ok('registro misma fecha: gana el original y se agrega el faltante', g.snaps['2026-11-28'].entries.a1.ow === 30 && g.snaps['2026-11-28'].entries[dark].ow === 36 && !g.snaps['2026-11-28'].entries.b1);
+ok('registro nuevo copiado con ids traducidos', g.snaps['2026-11-21']?.entries[dark]?.ow === 27);
+ok('miembros: bob sube a owner, cy entra como editor, ana sigue owner', g.members.bob === 'owner' && g.members.cy === 'editor' && g.members.ana === 'owner');
+ok('índices de miembros apuntan al original', g.bobIdx.join() === 'ORIG' && g.cyIdx.join() === 'ORIG');
+// borrar clan siendo owner
+await env.withSecurityRulesDisabled(async ctx => { const d = ctx.firestore();
+  await setDoc(doc(d, 'clans/X'), { name: 'x', createdBy: 'zed', settings: {} });
+  await setDoc(doc(d, 'clans/X/members/zed'), { role: 'owner', nick: 'Zed', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/X/members/yo'), { role: 'viewer', nick: 'Yo', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/X/players/p'), { name: 'P', aliases: [], active: true });
+  await setDoc(doc(d, 'users/zed/clans/X'), { name: 'x', joinedAt: new Date() });
+  await setDoc(doc(d, 'publicClans/X'), { name: 'x', season: 's', lastDate: '', playerCount: 0, ranking: [], updatedAt: new Date() });
+});
+const zed = mk('zed'); zed._g = { admin: false, viewer: false };
+await zed.renameClan('X', 'Xnuevo');
+await zed.deleteClan('X');
+let z; await env.withSecurityRulesDisabled(async ctx => { const d = ctx.firestore();
+  z = [(await getDoc(doc(d, 'clans/X'))).exists(), (await getDocs(collection(d, 'clans/X/members'))).size, (await getDocs(collection(d, 'clans/X/players'))).size, (await getDoc(doc(d, 'publicClans/X'))).exists(), (await getDocs(collection(d, 'users/zed/clans'))).size]; });
+ok('owner borra su clan completo', z.every(v => !v));
+await env.cleanup(); process.exit(process.exitCode || 0);

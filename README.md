@@ -37,6 +37,13 @@ Jerarquía: **super admin** (`admins/{uid}`) > **admin de comunidad** > dueño/e
 - Correos y nombres reales siguen en `users/{uid}`, legible solo por el propio usuario y el super admin.
 - UI: pestaña **Comunidad** (super admin: CRUD de comunidades, clanes y administradores; admin de comunidad: resumen transversal y ranking entre clanes).
 
+## Administración de clanes
+- **Admin → Clanes** (solo super admin): tabla con todos los clanes (código, dueños, miembros, jugadores, registros, último registro, fecha de creación). Los nombres repetidos sin distinguir mayúsculas se marcan como *posible duplicado*.
+- **Renombrar**: dueño, super admin o admin de la comunidad del clan. **Eliminar**: dueño o super admin; hay que escribir el nombre del clan para confirmar y borra jugadores, registros, miembros, ranking público y enlace a comunidad.
+- **Fusionar** (solo super admin): mueve jugadores (se unen por nombre/alias), registros (en la misma fecha gana el clan destino y se agregan los jugadores que falten) y miembros (conservan el rol más alto) al clan destino, actualiza el índice de cada miembro y luego borra el duplicado.
+- Al crear un clan se bloquea un nombre que ya está en tu lista (sin distinguir mayúsculas ni tildes) y el botón se desactiva mientras se crea.
+- Prueba de fusión contra el emulador: `node test/merge.test.mjs` (mismo comando `emulators:exec` que las reglas).
+
 ## Interfaz
 - Inicio: pestaña **Temporada** (dashboard con MVP, mejor ataque/defensa, tops). **Cargar capturas** es la última pestaña; el motor OCR (Tesseract.js y sus modelos) se descarga solo al pulsar *Leer capturas*.
 - Idioma español/inglés (selector arriba a la derecha, se recuerda en el navegador). La app está escrita en español; el inglés se aplica traduciendo el DOM con `js/i18n-en.js`.

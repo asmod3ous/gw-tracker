@@ -20,6 +20,10 @@ export async function createStore() {
   return firebaseConfig ? new FirebaseStore().init() : new LocalStore().init();
 }
 
+/** Clave para comparar nombres de clan sin distinguir mayúsculas, tildes ni espacios repetidos. */
+export const clanKey = n => String(n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+const normPlayer = n => String(n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
 class LocalStore {
@@ -39,6 +43,13 @@ class LocalStore {
     this._save(); return id;
   }
   async joinClan() { throw new Error('En modo local no hay clanes compartidos.'); }
+  async renameClan(id, name) { this.db.clans[id].name = name; if (this.db.clans[id].public) this.db.clans[id].public.name = name; this._save(); }
+  async deleteClan(id) { delete this.db.clans[id]; this._save(); }
+  async clanStats(id) {
+    const c = this.db.clans[id]; const dates = Object.keys(c.snapshots || {}).sort();
+    return { members: Object.entries(c.members || {}).map(([uid, m]) => ({ uid, ...m })), players: Object.keys(c.players || {}).length, snapshots: dates.length, lastDate: dates.at(-1) || null, communityId: null };
+  }
+  async mergeClans() { throw new Error('La fusión de clanes solo está disponible con Firebase.'); }
   async getClan(id) { const c = this.db.clans[id]; return c && { id, name: c.name, settings: c.settings, role: 'owner' }; }
   async updateClanSettings(id, settings) { this.db.clans[id].settings = settings; this._save(); }
   async listMembers(id) { return Object.entries(this.db.clans[id].members).map(([uid, m]) => ({ uid, ...m })); }
@@ -77,7 +88,7 @@ class LocalStore {
   async unpublishClan(id) { delete this.db.clans[id].public; this._save(); }
 }
 
-class FirebaseStore {
+export class FirebaseStore {
   mode = 'firebase';
   async init() {
     const [{ initializeApp }, auth, fs] = await Promise.all([
@@ -100,11 +111,13 @@ class FirebaseStore {
     const { getDocs, getDoc } = this.F;
     const snap = await getDocs(this._c('users', this.uid, 'clans'));
     const out = [];
-    for (const d of snap.docs) {
-      const m = await getDoc(this._d('clans', d.id, 'members', this.uid)).catch(() => null);
-      if (m?.exists()) out.push({ id: d.id, name: d.data().name, role: m.data().role });
-    }
-    return out;
+    await Promise.all(snap.docs.map(async d => {
+      const [c, m] = await Promise.all([getDoc(this._d('clans', d.id)).catch(() => null), getDoc(this._d('clans', d.id, 'members', this.uid)).catch(() => null)]);
+      // clan borrado o fusionado: limpia el índice propio
+      if (c && !c.exists()) { await this.F.deleteDoc(d.ref).catch(() => {}); return; }
+      if (m?.exists()) out.push({ id: d.id, name: c?.data().name || d.data().name, role: m.data().role, order: snap.docs.indexOf(d) });
+    }));
+    return out.sort((a, b) => a.order - b.order).map(({ order, ...c }) => c);
   }
   async createClan(name) {
     const { writeBatch, serverTimestamp } = this.F;
@@ -150,6 +163,122 @@ class FirebaseStore {
       }
     }
     return { id, ...c.data(), role, manager };
+  }
+  /** Renombra el clan (dueño, admin global o admin de su comunidad) y actualiza las copias del nombre que se puedan. */
+  async renameClan(id, name) {
+    const { updateDoc, getDoc } = this.F;
+    await updateDoc(this._d('clans', id), { name });
+    const soft = p => p.catch(e => console.warn('renameClan:', e.code || e.message));
+    await soft(updateDoc(this._d('users', this.uid, 'clans', id), { name }));
+    const pub = await getDoc(this._d('publicClans', id)).catch(() => null);
+    if (pub?.exists()) await soft(updateDoc(pub.ref, { name }));
+    if ((await this.globalRole()).admin) {
+      const link = await getDoc(this._d('clanLinks', id)).catch(() => null);
+      if (link?.exists()) {
+        await soft(updateDoc(link.ref, { name }));
+        await soft(updateDoc(this._d('communities', link.data().communityId, 'clans', id), { name }));
+      }
+    }
+  }
+  /** Cifras para decidir qué clan es el original: miembros, jugadores, registros y comunidad. */
+  async clanStats(id) {
+    const { getDocs, getDoc } = this.F;
+    const [m, p, s, link] = await Promise.all([
+      getDocs(this._c('clans', id, 'members')), getDocs(this._c('clans', id, 'players')), getDocs(this._c('clans', id, 'snapshots')),
+      getDoc(this._d('clanLinks', id)).catch(() => null)]);
+    const dates = s.docs.map(d => d.id).sort();
+    return { members: m.docs.map(d => ({ uid: d.id, role: d.data().role, nick: d.data().nick || '' })), players: p.size, snapshots: s.size, lastDate: dates.at(-1) || null, communityId: link?.exists() ? link.data().communityId : null };
+  }
+  async _deleteRefs(refs) {
+    for (let i = 0; i < refs.length; i += 400) {
+      const b = this.F.writeBatch(this.db);
+      refs.slice(i, i + 400).forEach(r => b.delete(r));
+      await b.commit();
+    }
+  }
+  /** Borra el clan con todos sus jugadores, registros y miembros. Solo dueño o admin global. No se puede deshacer. */
+  async deleteClan(id) {
+    const { getDocs, getDoc, deleteDoc } = this.F;
+    const admin = (await this.globalRole()).admin;
+    const [players, snaps, members] = await Promise.all(['players', 'snapshots', 'members'].map(k => getDocs(this._c('clans', id, k))));
+    await this._deleteRefs([...players.docs, ...snaps.docs].map(d => d.ref));
+    const others = members.docs.filter(d => d.id !== this.uid);
+    if (admin) await this._deleteRefs(others.map(d => this._d('users', d.id, 'clans', id))).catch(e => console.warn('deleteClan índices:', e));
+    await this._deleteRefs(others.map(d => d.ref));
+    await deleteDoc(this._d('publicClans', id)).catch(e => console.warn('deleteClan publicClans:', e.code || e.message));
+    if (admin) {
+      const link = await getDoc(this._d('clanLinks', id)).catch(() => null);
+      if (link?.exists()) await this._deleteRefs([this._d('communities', link.data().communityId, 'clans', id), link.ref]);
+    }
+    await deleteDoc(this._d('clans', id));
+    // al final: mi propia ficha (las reglas la dejan borrar una vez que el clan ya no existe) y mi índice
+    await deleteDoc(this._d('clans', id, 'members', this.uid)).catch(() => {});
+    await deleteDoc(this._d('users', this.uid, 'clans', id)).catch(() => {});
+  }
+  /**
+   * Solo admin global: mueve jugadores, registros y miembros de srcId a dstId y después borra srcId.
+   * Jugadores con el mismo nombre (o alias) se unen; en registros de la misma fecha gana lo que ya tenía el destino.
+   */
+  async mergeClans(srcId, dstId, onStep = () => {}) {
+    if (srcId === dstId) throw new Error('Elige dos clanes distintos.');
+    if (!(await this.globalRole()).admin) throw new Error('Solo el administrador global puede fusionar clanes.');
+    const { getDocs, getDoc, writeBatch, serverTimestamp, doc } = this.F;
+    const dst = await getDoc(this._d('clans', dstId));
+    if (!dst.exists()) throw new Error('El clan destino no existe.');
+    const load = async (id, k) => (await getDocs(this._c('clans', id, k))).docs.map(d => ({ id: d.id, ...d.data() }));
+    const [sp, dp, ss, ds, sm, dm] = await Promise.all([load(srcId, 'players'), load(dstId, 'players'), load(srcId, 'snapshots'), load(dstId, 'snapshots'), load(srcId, 'members'), load(dstId, 'members')]);
+    const ops = [];
+    // 1) jugadores
+    onStep('jugadores');
+    const byName = new Map(), dIds = new Set(dp.map(p => p.id)), dById = Object.fromEntries(dp.map(p => [p.id, p]));
+    for (const p of dp) for (const n of [p.name, ...(p.aliases || [])]) if (normPlayer(n) && !byName.has(normPlayer(n))) byName.set(normPlayer(n), p.id);
+    const map = {}; let created = 0;
+    for (const p of sp) {
+      const hit = [p.name, ...(p.aliases || [])].map(n => byName.get(normPlayer(n))).find(Boolean);
+      if (hit) {
+        map[p.id] = hit;
+        const t = dById[hit];
+        const aliases = [...new Set([...(t.aliases || []), ...[p.name, ...(p.aliases || [])].filter(n => n && n !== t.name)])].slice(0, 20);
+        if (aliases.length !== (t.aliases || []).length) { t.aliases = aliases; ops.push(b => b.set(this._d('clans', dstId, 'players', hit), { aliases }, { merge: true })); }
+      } else {
+        const nid = dIds.has(p.id) ? doc(this._c('clans', dstId, 'players')).id : p.id;
+        map[p.id] = nid; dIds.add(nid); created++;
+        for (const n of [p.name, ...(p.aliases || [])]) if (normPlayer(n)) byName.set(normPlayer(n), nid);
+        dById[nid] = { name: p.name, aliases: (p.aliases || []).slice(0, 20) };
+        ops.push(b => b.set(this._d('clans', dstId, 'players', nid), { name: p.name, aliases: (p.aliases || []).slice(0, 20), active: p.active !== false, createdAt: serverTimestamp() }));
+      }
+    }
+    // 2) registros (snapshots), con los ids de jugador ya traducidos
+    const dByDate = Object.fromEntries(ds.map(s => [s.id, s]));
+    const seasonOrder = {};
+    for (const s of [...ss].sort((a, b) => a.id.localeCompare(b.id))) (seasonOrder[s.season] ||= []).push(s.id);
+    for (const s of ss) {
+      const entries = {};
+      for (const [pid, e] of Object.entries(s.entries || {})) { const k = map[pid] || pid; if (!entries[k]) entries[k] = e; }
+      const cur = dByDate[s.id];
+      const out = cur
+        ? { date: s.id, season: cur.season, weekNo: cur.weekNo, possibleAttacks: Math.max(cur.possibleAttacks || 0, s.possibleAttacks || 0), entries: { ...entries, ...(cur.entries || {}) } }
+        : { date: s.id, season: s.season || 'Temporada', weekNo: Number.isInteger(s.weekNo) ? s.weekNo : seasonOrder[s.season].indexOf(s.id) + 1, possibleAttacks: s.possibleAttacks || 0, entries };
+      if (!Number.isInteger(out.weekNo)) out.weekNo = 1;
+      if (Object.keys(out.entries).length > 100) throw new Error(`El registro del ${s.id} tendría más de 100 jugadores al fusionar. No se hizo ningún cambio.`);
+      ops.push(b => b.set(this._d('clans', dstId, 'snapshots', s.id), { ...out, createdBy: this.uid, updatedAt: serverTimestamp() }));
+    }
+    // 3) miembros: se suman al destino con su rol (si ya estaban, se queda el rol más alto)
+    const rank = { pending: 0, viewer: 1, editor: 2, owner: 3 };
+    const dmBy = Object.fromEntries(dm.map(m => [m.id, m]));
+    const dstName = dst.data().name;
+    for (const m of sm) {
+      const have = dmBy[m.id];
+      if (!have) ops.push(b => b.set(this._d('clans', dstId, 'members', m.id), { role: m.role in rank ? m.role : 'pending', nick: typeof m.nick === 'string' ? m.nick.slice(0, 20) : '', joinedAt: m.joinedAt ?? serverTimestamp() }));
+      else if ((rank[m.role] ?? 0) > (rank[have.role] ?? 0)) ops.push(b => b.update(this._d('clans', dstId, 'members', m.id), { role: m.role }));
+      ops.push(b => b.set(this._d('users', m.id, 'clans', dstId), { name: dstName, joinedAt: serverTimestamp() }));
+    }
+    onStep('copiando');
+    for (let i = 0; i < ops.length; i += 400) { const b = writeBatch(this.db); ops.slice(i, i + 400).forEach(f => f(b)); await b.commit(); }
+    // 4) recién ahora se borra el duplicado
+    onStep('borrando');
+    await this.deleteClan(srcId);
+    return { players: sp.length, newPlayers: created, snapshots: ss.length, members: sm.length };
   }
   updateClanSettings(id, settings) { return this.F.updateDoc(this._d('clans', id), { settings }); }
   async listMembers(id) {
@@ -303,7 +432,7 @@ class FirebaseStore {
   }
   async listAllClans() {
     const s = await this.F.getDocs(this._c('clans'));
-    return s.docs.map(d => ({ id: d.id, name: d.data().name }));
+    return s.docs.map(d => ({ id: d.id, name: d.data().name, createdBy: d.data().createdBy, createdAt: d.data().createdAt?.toMillis?.() ?? null }));
   }
   async listGlobalViewers() {
     const s = await this.F.getDocs(this._c('globalViewers'));
