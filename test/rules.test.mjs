@@ -26,6 +26,9 @@ await env.withSecurityRulesDisabled(async ctx => {
 });
 const as = uid => env.authenticatedContext(uid).firestore();
 const anon = env.unauthenticatedContext().firestore();
+// renombrar como lo hace la app: actualiza el nombre y reserva la clave nueva en clanNames (mismo batch)
+const nk = n => n.toLowerCase().replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '').replace(/\//g, '_');
+const ren = (db, id, name, extra = b => {}) => { const b = writeBatch(db); b.update(doc(db, 'clans', id), { name }); b.set(doc(db, 'clanNames', nk(name)), { clanId: id, name }); extra(b); return b.commit(); };
 const ana = as('ana'), gus = as('gus'), vic = as('vic'), eve = as('eve');
 
 await t('owner lee snapshots de su clan', assertSucceeds(getDocs(collection(ana, 'clans/A/snapshots'))));
@@ -65,7 +68,8 @@ await t('admin lee perfiles', assertSucceeds(getDocs(collection(gus, 'users'))))
 await t('crear clan propio (batch owner)', assertSucceeds((async () => {
   const b = writeBatch(eve); const ref = doc(eve, 'clans/C');
   b.set(ref, { name: 'C', createdBy: 'eve', createdAt: new Date(), settings: {} });
-  b.set(doc(eve, 'clans/C/members/eve'), { role: 'owner', nick: 'Nick', joinedAt: new Date() }); await b.commit(); })()));
+  b.set(doc(eve, 'clans/C/members/eve'), { role: 'owner', nick: 'Nick', joinedAt: new Date() });
+  b.set(doc(eve, 'clanNames/c'), { clanId: 'C', name: 'C' }); b.set(doc(eve, 'clanOwners/eve'), { clanId: 'C' }); await b.commit(); })()));
 await t('NO crear clan con otro como creador', assertFails((async () => {
   const b = writeBatch(eve);
   b.set(doc(eve, 'clans/D'), { name: 'D', createdBy: 'ana', createdAt: new Date(), settings: {} });
@@ -141,8 +145,8 @@ await t('comunidad: admin degrada a editor', assertSucceeds(updateDoc(doc(cam, '
 await t('comunidad: admin NO cambia roles en clan de otra comunidad', assertFails(updateDoc(doc(cam, 'clans/B/members/bob'), { role: 'editor' })));
 await t('comunidad: admin NO cambia el nick de un miembro', assertFails(updateDoc(doc(cam, 'clans/A/members/old'), { nick: 'Otro' })));
 await t('comunidad: admin NO escribe snapshots', assertFails(setDoc(doc(cam, 'clans/A/snapshots/2027-01-01'), { ...snap('2027-01-01'), createdBy: 'cam' })));
-await t('comunidad: admin renombra un clan de su comunidad', assertSucceeds(updateDoc(doc(cam, 'clans/A'), { name: 'Clan A2' })));
-await t('comunidad: admin NO renombra clan ajeno', assertFails(updateDoc(doc(cam, 'clans/B'), { name: 'X' })));
+await t('comunidad: admin renombra un clan de su comunidad', assertSucceeds(ren(cam, 'A', 'Clan A2')));
+await t('comunidad: admin NO renombra clan ajeno', assertFails(ren(cam, 'B', 'X')));
 await t('comunidad: admin expulsa a un miembro de su clan', assertSucceeds(deleteDoc(doc(cam, 'clans/A/members/old'))));
 await t('comunidad: admin NO ve perfiles privados (correo)', assertFails(getDocs(collection(cam, 'users'))));
 await t('comunidad: admin NO lee perfil de un miembro', assertFails(getDoc(doc(cam, 'users/ana'))));
@@ -177,9 +181,9 @@ await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(d, 'clans', 'M1', 'members', 'ed'), { role: 'editor', nick: 'Ed', joinedAt: new Date() });
 });
 const mo = as('mo'), ed = as('ed'), ted = as('ted');
-await t('clanes: owner renombra su clan', assertSucceeds(updateDoc(doc(mo, 'clans/M1'), { name: 'Morvack' })));
-await t('clanes: editor NO renombra', assertFails(updateDoc(doc(ed, 'clans/M1'), { name: 'X' })));
-await t('clanes: super admin renombra cualquier clan', assertSucceeds(updateDoc(doc(gus, 'clans/M3'), { name: 'Morvack 3' })));
+await t('clanes: owner renombra su clan', assertSucceeds(ren(mo, 'M1', 'Morvack')));
+await t('clanes: editor NO renombra', assertFails(ren(ed, 'M1', 'X')));
+await t('clanes: super admin renombra cualquier clan', assertSucceeds(ren(gus, 'M3', 'Morvack 3')));
 await t('clanes: editor NO borra el clan', assertFails(deleteDoc(doc(ed, 'clans/M1'))));
 await t('clanes: otro owner NO borra un clan ajeno', assertFails(deleteDoc(doc(ted, 'clans/M1'))));
 await t('clanes: lector global NO borra', assertFails(deleteDoc(doc(vic, 'clans/M1'))));
@@ -200,5 +204,67 @@ await t('fusión: admin borra el duplicado', assertSucceeds((async () => {
   await b.commit(); })()));
 await t('fusión: el dueño del duplicado ahora ve el destino', assertSucceeds(getDocs(collection(ted, 'clans/M1/snapshots'))));
 await t('publico: admin actualiza el nombre publicado', assertSucceeds(updateDoc(doc(gus, 'publicClans/B'), { name: 'Clan B2' })));
+
+// --- nombres únicos y un clan por usuario ---
+const newClan = (db, uid, id, name, { names = true, owner = true } = {}) => {
+  const b = writeBatch(db);
+  b.set(doc(db, 'clans', id), { name, createdBy: uid, createdAt: new Date(), settings: {} });
+  b.set(doc(db, 'clans', id, 'members', uid), { role: 'owner', nick: 'Nick', joinedAt: new Date() });
+  b.set(doc(db, 'users', uid, 'clans', id), { name, joinedAt: new Date() });
+  if (names) b.set(doc(db, 'clanNames', nk(name)), { clanId: id, name });
+  if (owner) b.set(doc(db, 'clanOwners', uid), { clanId: id });
+  return b.commit();
+};
+const una = as('una'), uno = as('uno'), ugo = as('ugo');
+await t('único: crea clan reservando nombre y cupo', assertSucceeds(newClan(una, 'una', 'U1', 'Los  Lobos')));
+await t('único: el índice quedó en la clave normalizada', assertSucceeds((async () => { const s = await getDoc(doc(uno, 'clanNames/los lobos')); if (s.data()?.clanId !== 'U1') throw new Error('sin índice'); })()));
+await t('único: NO crea clan sin reservar el nombre', assertFails(newClan(uno, 'uno', 'U2', 'Tigres', { names: false })));
+await t('único: NO crea clan sin registrar el cupo', assertFails(newClan(uno, 'uno', 'U2', 'Tigres', { owner: false })));
+await t('único: NO reserva con una clave que no corresponde al nombre', assertFails((async () => {
+  const b = writeBatch(uno);
+  b.set(doc(uno, 'clans/U2'), { name: 'Los Lobos', createdBy: 'uno', createdAt: new Date(), settings: {} });
+  b.set(doc(uno, 'clans/U2/members/uno'), { role: 'owner', nick: 'Nick', joinedAt: new Date() });
+  b.set(doc(uno, 'clanNames/otra-cosa'), { clanId: 'U2', name: 'Los Lobos' }); b.set(doc(uno, 'clanOwners/uno'), { clanId: 'U2' }); await b.commit(); })()));
+await t('único: NO crea clan con nombre repetido (mayúsculas/espacios)', assertFails(newClan(uno, 'uno', 'U2', ' LOS lobos ')));
+await t('único: NO pisa el índice de otro clan', assertFails(setDoc(doc(uno, 'clanNames/los lobos'), { clanId: 'U2', name: 'x' })));
+await t('único: NO borra el índice de un clan vivo', assertFails(deleteDoc(doc(uno, 'clanNames/los lobos'))));
+await t('único: otro usuario crea con otro nombre', assertSucceeds(newClan(uno, 'uno', 'U2', 'Tigres')));
+await t('cupo: NO crea un segundo clan', assertFails(newClan(una, 'una', 'U3', 'Panteras')));
+await t('cupo: NO borra su cupo con el clan vivo', assertFails(deleteDoc(doc(una, 'clanOwners/una'))));
+await t('cupo: NO escribe el cupo de otro', assertFails(setDoc(doc(ugo, 'clanOwners/ugo2'), { clanId: 'U9' })));
+await t('cupo: usuario NO lee el cupo ajeno', assertFails(getDoc(doc(ugo, 'clanOwners/una'))));
+await t('cupo: super admin crea varios clanes', assertSucceeds((async () => { await newClan(gus, 'gus', 'G1', 'Admin Uno', { owner: false }); await newClan(gus, 'gus', 'G2', 'Admin Dos', { owner: false }); })()));
+await t('cupo: super admin tampoco repite nombre', assertFails(newClan(gus, 'gus', 'G3', 'tigres', { owner: false })));
+await t('renombrar: NO a un nombre tomado', assertFails(ren(uno, 'U2', 'los LOBOS')));
+await t('renombrar: NO sin reservar el nombre nuevo', assertFails(updateDoc(doc(uno, 'clans/U2'), { name: 'Jaguares' })));
+await t('renombrar: sí cambia ajustes sin tocar el nombre', assertSucceeds(updateDoc(doc(uno, 'clans/U2'), { settings: { openJoin: false } })));
+await t('renombrar: reserva el nuevo y libera el anterior', assertSucceeds(ren(uno, 'U2', 'Jaguares', b => b.delete(doc(uno, 'clanNames/tigres')))));
+await t('renombrar: el nombre anterior quedó libre', assertSucceeds(newClan(ugo, 'ugo', 'U4', 'TIGRES')));
+await t('renombrar: solo mayúsculas mantiene la reserva', assertSucceeds(updateDoc(doc(uno, 'clans/U2'), { name: 'JAGUARES' })));
+await t('renombrar: no-dueño NO reserva nombre para un clan ajeno', assertFails(setDoc(doc(ugo, 'clanNames/u2-cosa'), { clanId: 'U2', name: 'x' })));
+await t('borrar: el dueño borra su clan y libera nombre y cupo', assertSucceeds((async () => {
+  await deleteDoc(doc(una, 'clans/U1/members/una')).catch(() => {});
+  const b = writeBatch(una); b.delete(doc(una, 'clans/U1')); b.delete(doc(una, 'clanNames/los lobos')); b.delete(doc(una, 'clanOwners/una')); await b.commit(); })()));
+await t('borrar: ya puede crear otro clan', assertSucceeds(newClan(una, 'una', 'U5', 'Panteras')));
+await t('borrar: otro usa el nombre liberado', assertSucceeds(newClan(as('ula'), 'ula', 'U6', 'los lobos')));
+await t('fusión/borrado admin: libera nombre y cupo de otro', assertSucceeds((async () => { const b = writeBatch(gus); b.delete(doc(gus, 'clans/U4')); b.delete(doc(gus, 'clanNames/tigres')); b.delete(doc(gus, 'clanOwners/ugo')); await b.commit(); })()));
+// migración: clanes antiguos sin índice
+await env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  await setDoc(doc(d, 'clans/OLD1'), { name: 'Vetus', createdBy: 'vet', createdAt: new Date(1), settings: {} });
+  await setDoc(doc(d, 'clans/OLD1/members/vet'), { role: 'owner', nick: 'Vet', joinedAt: new Date() });
+  await setDoc(doc(d, 'clans/OLD2'), { name: 'vetus', createdBy: 'vet2', createdAt: new Date(2), settings: {} });
+  await setDoc(doc(d, 'clans/OLD2/members/vet2'), { role: 'owner', nick: 'Vet2', joinedAt: new Date() });
+});
+const vet = as('vet'), vet2 = as('vet2');
+await t('migración: clan antiguo sigue cambiando ajustes', assertSucceeds(updateDoc(doc(vet, 'clans/OLD1'), { settings: { openJoin: true } })));
+await t('migración: admin reserva nombre existente', assertSucceeds(setDoc(doc(gus, 'clanNames/vetus'), { clanId: 'OLD1', name: 'Vetus' })));
+await t('migración: admin registra cupo existente', assertSucceeds(setDoc(doc(gus, 'clanOwners/vet'), { clanId: 'OLD1' })));
+await t('migración: admin NO reserva con clave equivocada', assertFails(setDoc(doc(gus, 'clanNames/otro'), { clanId: 'OLD2', name: 'vetus' })));
+await t('migración: el duplicado sigue funcionando (ajustes)', assertSucceeds(updateDoc(doc(vet2, 'clans/OLD2'), { settings: { openJoin: true } })));
+await t('migración: el duplicado NO se renombra a otro “vetus”', assertFails(ren(vet2, 'OLD2', 'VETUS')));
+await t('migración: el duplicado se renombra a un nombre libre', assertSucceeds(ren(vet2, 'OLD2', 'Vetus II')));
+await t('migración: creador antiguo (vet) NO crea otro clan', assertFails(newClan(vet, 'vet', 'OLD3', 'Otro')));
+
 console.log(`\n${pass} ok, ${fail} fallan`);
 await env.cleanup(); process.exit(fail ? 1 : 0);

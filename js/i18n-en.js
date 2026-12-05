@@ -1,5 +1,13 @@
 // Traducciones al inglés. Clave = texto exacto en español (sin espacios en los bordes).
 export const EN = {
+  // nombres únicos y un clan por usuario
+  'Serás el dueño y podrás invitar a otros. Cada usuario puede crear un solo clan y no puede repetirse el nombre de otro clan.': 'You will be the owner and can invite others. Each user can create only one clan, and clan names cannot be repeated.',
+  'Nombres únicos': 'Unique names', 'Reservar nombres de clanes existentes': 'Reserve names of existing clans', 'Reservando…': 'Reserving…',
+  'Reserva el nombre de cada clan existente (si hay nombres repetidos, se lo queda el clan más antiguo) y registra qué clan creó cada usuario para aplicar el límite de un clan por usuario. No borra ni cambia ningún clan. Se puede repetir sin problema.': 'Reserves the name of each existing clan (if names are repeated, the oldest clan keeps it) and records which clan each user created to enforce the one-clan-per-user limit. It does not delete or change any clan. Safe to run again.',
+  'Listo: {n} nombre(s) reservados y {o} creador(es) registrados.': 'Done: {n} name(s) reserved and {o} creator(s) recorded.',
+  'Nombres repetidos sin reservar (renómbralos o fusiónalos):': 'Repeated names not reserved (rename or merge them):', 'ya lo tiene': 'already taken by',
+  'Escribe un nombre para el clan.': 'Type a name for the clan.', 'El clan ya no existe.': 'The clan no longer exists.',
+  'No se pudo crear el clan: cada usuario puede crear un solo clan.': 'Could not create the clan: each user can create only one clan.',
   // administración de clanes
   'Administrar clan': 'Manage clan', 'Renombrar clan': 'Rename clan', 'Eliminar clan': 'Delete clan', 'Eliminar': 'Delete',
   'Eliminar borra el clan con todos sus jugadores, registros y miembros. No se puede deshacer.': 'Deleting removes the clan with all its players, records and members. This cannot be undone.',
@@ -140,7 +148,8 @@ const num = '([\\d.,]+%?)';
 const W = (a) => a; // marcador de legibilidad
 export const PATTERNS = [
   [/^Ya existe el clan “(.+)” en tu lista\. Ábrelo desde el selector de arriba en vez de crear otro\.$/, n => `The clan “${n}” is already in your list. Open it from the selector above instead of creating another one.`],
-  [/^Ya hay otro clan llamado “(.+)”\. ¿Usar el mismo nombre de todas formas\?$/, n => `There is already another clan called “${n}”. Use the same name anyway?`],
+  [/^Ya existe un clan llamado “(.+)”\. Elige otro nombre o, si es tu clan, pide el código a su dueño y únete\.$/, n => `A clan called “${n}” already exists. Choose another name or, if it is your clan, ask its owner for the code and join.`],
+  [/^Ya creaste el clan “(.+)”\. Cada usuario puede crear un solo clan; para usar otro, pide el código a su dueño y únete\.$/, n => `You already created the clan “${n}”. Each user can create only one clan; to use another one, ask its owner for the code and join.`],
   [/^Tiene (\d+) miembro\(s\), (\d+) jugador\(es\) y (\d+) registro\(s\)\.$/, (m, p, r) => `It has ${m} member(s), ${p} player(s) and ${r} record(s).`],
   [/^Vas a ELIMINAR el clan “(.+)” \(código (\S+)\)\. (.*) Esto no se puede deshacer\. Escribe el nombre del clan para confirmar:$/, (n, id, d) => `You are about to DELETE the clan “${n}” (code ${id}). ${d} This cannot be undone. Type the clan name to confirm:`],
   [/^“(.+)” \((\S+)\): (\S+) miembro\(s\), (\S+) jugador\(es\), (\S+) registro\(s\)$/, (n, id, m, p, r) => `“${n}” (${id}): ${m} member(s), ${p} player(s), ${r} record(s)`],

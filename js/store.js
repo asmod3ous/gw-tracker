@@ -9,6 +9,8 @@
 //   communities/{cid}/admins/{uid}        -> {nick, addedAt}   admins de la comunidad (sin correo)
 //   clanLinks/{clanId}                    -> {communityId, name}  enlace clan -> comunidad que usan las reglas
 //   users/{uid}/communities/{cid}         -> {name, addedAt}   índice de las comunidades que administra el usuario
+//   clanNames/{clave del nombre}         -> {clanId, name}  nombre reservado: un clan por nombre (ver clanNameKey)
+//   clanOwners/{uid}                      -> {clanId}        clan que creó cada usuario: uno por usuario (salvo super admin)
 //   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, nick, joinedAt}  (sin datos personales)
 //   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
 //   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
@@ -22,6 +24,12 @@ export async function createStore() {
 
 /** Clave para comparar nombres de clan sin distinguir mayúsculas, tildes ni espacios repetidos. */
 export const clanKey = n => String(n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+/**
+ * Clave ÚNICA del nombre (id del doc clanNames): minúsculas y espacios colapsados.
+ * Debe coincidir exactamente con nameKey() de firestore.rules (por eso no quita tildes).
+ */
+export const clanNameKey = n => String(n || '').toLowerCase().replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '').replace(/\//g, '_');
+const takenMsg = n => `Ya existe un clan llamado “${n}”. Elige otro nombre o, si es tu clan, pide el código a su dueño y únete.`;
 const normPlayer = n => String(n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -37,13 +45,17 @@ class LocalStore {
   onAuth(cb) { cb(this.user); }
   async signIn() {} async signOut() {}
   async myClans() { return Object.entries(this.db.clans).map(([id, c]) => ({ id, name: c.name, role: 'owner' })); }
+  _taken(name, except) { return Object.entries(this.db.clans).find(([id, c]) => id !== except && clanNameKey(c.name) === clanNameKey(name)); }
   async createClan(name) {
+    const dup = this._taken(name); if (dup) throw new Error(takenMsg(dup[1].name));
     const id = rid();
     this.db.clans[id] = { name, settings: { attacksPerWeek: 9 }, players: {}, snapshots: {}, members: { local: { role: 'owner', displayName: 'Yo' } } };
     this._save(); return id;
   }
   async joinClan() { throw new Error('En modo local no hay clanes compartidos.'); }
-  async renameClan(id, name) { this.db.clans[id].name = name; if (this.db.clans[id].public) this.db.clans[id].public.name = name; this._save(); }
+  async renameClan(id, name) {
+    const dup = this._taken(name, id); if (dup) throw new Error(takenMsg(dup[1].name));
+    this.db.clans[id].name = name; if (this.db.clans[id].public) this.db.clans[id].public.name = name; this._save(); }
   async deleteClan(id) { delete this.db.clans[id]; this._save(); }
   async clanStats(id) {
     const c = this.db.clans[id]; const dates = Object.keys(c.snapshots || {}).sort();
@@ -67,6 +79,7 @@ class LocalStore {
   async listCommunityAdmins() { return []; } async createCommunity() {} async renameCommunity() {} async deleteCommunity() {}
   async addClanToCommunity() {} async removeClanFromCommunity() {} async addCommunityAdmin() {} async removeCommunityAdmin() {}
   async getNick() { return 'local'; } async setNick() {} async syncNick() {} async adminCleanMembers() { return { cleaned: 0, total: 0 }; }
+  async adminReserveClanNames() { return { names: 0, owners: 0, duplicates: [] }; }
   async globalRole() {
     if (this._g) return this._g;
     const { getDoc } = this.F;
@@ -119,15 +132,40 @@ export class FirebaseStore {
     }));
     return out.sort((a, b) => a.order - b.order).map(({ order, ...c }) => c);
   }
+  /** Crea el clan reservando su nombre (clanNames) y el cupo de un clan por usuario (clanOwners), todo en un batch. */
   async createClan(name) {
-    const { writeBatch, serverTimestamp } = this.F;
-    const ref = this.F.doc(this._c('clans'));
+    const { writeBatch, serverTimestamp, getDoc, deleteDoc } = this.F;
+    const key = clanNameKey(name);
+    if (!key) throw new Error('Escribe un nombre para el clan.');
     const u = this.auth.currentUser;
+    const admin = (await this.globalRole()).admin;
+    const taken = await getDoc(this._d('clanNames', key));
+    if (taken.exists()) throw new Error(takenMsg(taken.data().name || name));
+    if (!admin) {
+      const mine = await getDoc(this._d('clanOwners', u.uid));
+      if (mine.exists()) {
+        const c = await getDoc(this._d('clans', mine.data().clanId)).catch(() => null);
+        if (c?.exists()) throw new Error(`Ya creaste el clan “${c.data().name}”. Cada usuario puede crear un solo clan; para usar otro, pide el código a su dueño y únete.`);
+        await deleteDoc(mine.ref); // el clan ya no existe: se libera el cupo
+      }
+    }
+    const ref = this.F.doc(this._c('clans'));
     const b = writeBatch(this.db);
     b.set(ref, { name, createdBy: u.uid, createdAt: serverTimestamp(), settings: { attacksPerWeek: 9 } });
     b.set(this._d('clans', ref.id, 'members', u.uid), { role: 'owner', nick: this.nick, joinedAt: serverTimestamp() });
     b.set(this._d('users', u.uid, 'clans', ref.id), { name, joinedAt: serverTimestamp() });
-    await b.commit();
+    b.set(this._d('clanNames', key), { clanId: ref.id, name });
+    if (!admin) b.set(this._d('clanOwners', u.uid), { clanId: ref.id });
+    try { await b.commit(); }
+    catch (e) {
+      // carrera: otro usuario reservó el nombre (o se creó otro clan) entre la comprobación y el commit
+      if (e.code === 'permission-denied') {
+        const t2 = await getDoc(this._d('clanNames', key)).catch(() => null);
+        if (t2?.exists()) throw new Error(takenMsg(t2.data().name || name));
+        if (!admin) throw new Error('No se pudo crear el clan: cada usuario puede crear un solo clan.');
+      }
+      throw e;
+    }
     return ref.id;
   }
   /** Pide unirse: queda "pending" hasta que el dueño lo acepte. */
@@ -166,8 +204,27 @@ export class FirebaseStore {
   }
   /** Renombra el clan (dueño, admin global o admin de su comunidad) y actualiza las copias del nombre que se puedan. */
   async renameClan(id, name) {
-    const { updateDoc, getDoc } = this.F;
-    await updateDoc(this._d('clans', id), { name });
+    const { updateDoc, getDoc, writeBatch } = this.F;
+    const key = clanNameKey(name);
+    if (!key) throw new Error('Escribe un nombre para el clan.');
+    const cur = await getDoc(this._d('clans', id));
+    if (!cur.exists()) throw new Error('El clan ya no existe.');
+    const oldKey = clanNameKey(cur.data().name);
+    const [now, old] = await Promise.all([getDoc(this._d('clanNames', key)), key === oldKey ? null : getDoc(this._d('clanNames', oldKey)).catch(() => null)]);
+    if (now.exists() && now.data().clanId !== id) throw new Error(takenMsg(now.data().name || name));
+    const b = writeBatch(this.db);
+    b.update(this._d('clans', id), { name });
+    if (!now.exists()) b.set(now.ref, { clanId: id, name });
+    // libera el nombre anterior (solo si estaba reservado por este clan)
+    if (old?.exists() && old.data().clanId === id) b.delete(old.ref);
+    try { await b.commit(); }
+    catch (e) {
+      if (e.code === 'permission-denied') {
+        const t2 = await getDoc(this._d('clanNames', key)).catch(() => null);
+        if (t2?.exists() && t2.data().clanId !== id) throw new Error(takenMsg(t2.data().name || name));
+      }
+      throw e;
+    }
     const soft = p => p.catch(e => console.warn('renameClan:', e.code || e.message));
     await soft(updateDoc(this._d('users', this.uid, 'clans', id), { name }));
     const pub = await getDoc(this._d('publicClans', id)).catch(() => null);
@@ -210,7 +267,18 @@ export class FirebaseStore {
       const link = await getDoc(this._d('clanLinks', id)).catch(() => null);
       if (link?.exists()) await this._deleteRefs([this._d('communities', link.data().communityId, 'clans', id), link.ref]);
     }
-    await deleteDoc(this._d('clans', id));
+    // el clan se borra junto con su nombre reservado y el cupo de su creador (quedan libres)
+    const clan = await getDoc(this._d('clans', id));
+    const b = this.F.writeBatch(this.db);
+    if (clan.exists()) {
+      const [nm, cr] = await Promise.all([
+        getDoc(this._d('clanNames', clanNameKey(clan.data().name))).catch(() => null),
+        clan.data().createdBy && (admin || clan.data().createdBy === this.uid) ? getDoc(this._d('clanOwners', clan.data().createdBy)).catch(() => null) : null]);
+      if (nm?.exists() && nm.data().clanId === id) b.delete(nm.ref);
+      if (cr?.exists() && cr.data().clanId === id) b.delete(cr.ref);
+    }
+    b.delete(this._d('clans', id));
+    await b.commit();
     // al final: mi propia ficha (las reglas la dejan borrar una vez que el clan ya no existe) y mi índice
     await deleteDoc(this._d('clans', id, 'members', this.uid)).catch(() => {});
     await deleteDoc(this._d('users', this.uid, 'clans', id)).catch(() => {});
@@ -421,6 +489,31 @@ export class FirebaseStore {
       }
     }
     return { cleaned, total };
+  }
+  /**
+   * Solo admin global (migración, se puede repetir): reserva el nombre de cada clan existente en clanNames
+   * (gana el más antiguo) y marca en clanOwners el clan que creó cada usuario. No borra ni cambia clanes.
+   * Devuelve los nombres repetidos que quedaron sin reservar para que el admin los renombre o fusione.
+   */
+  async adminReserveClanNames() {
+    const { getDoc, setDoc } = this.F;
+    const clans = (await this.listAllClans()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    let names = 0, owners = 0; const duplicates = [];
+    const ownerDone = new Set();
+    for (const c of clans) {
+      const key = clanNameKey(c.name);
+      if (key) {
+        const n = await getDoc(this._d('clanNames', key));
+        if (!n.exists()) { await setDoc(n.ref, { clanId: c.id, name: c.name }); names++; }
+        else if (n.data().clanId !== c.id) duplicates.push({ id: c.id, name: c.name, holderId: n.data().clanId, holderName: n.data().name });
+      }
+      if (c.createdBy && !ownerDone.has(c.createdBy)) {
+        ownerDone.add(c.createdBy);
+        const o = await getDoc(this._d('clanOwners', c.createdBy));
+        if (!o.exists()) { await setDoc(o.ref, { clanId: c.id }); owners++; }
+      }
+    }
+    return { names, owners, duplicates };
   }
   async globalRole() {
     if (this._g) return this._g;
