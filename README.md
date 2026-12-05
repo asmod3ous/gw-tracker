@@ -41,7 +41,10 @@ Jerarquía: **super admin** (`admins/{uid}`) > **admin de comunidad** > dueño/e
 - **Admin → Clanes** (solo super admin): tabla con todos los clanes (código, dueños, miembros, jugadores, registros, último registro, fecha de creación). Los nombres repetidos sin distinguir mayúsculas se marcan como *posible duplicado*.
 - **Renombrar**: dueño, super admin o admin de la comunidad del clan. **Eliminar**: dueño o super admin; hay que escribir el nombre del clan para confirmar y borra jugadores, registros, miembros, ranking público y enlace a comunidad.
 - **Fusionar** (solo super admin): mueve jugadores (se unen por nombre/alias), registros (en la misma fecha gana el clan destino y se agregan los jugadores que falten) y miembros (conservan el rol más alto) al clan destino, actualiza el índice de cada miembro y luego borra el duplicado.
-- Al crear un clan se bloquea un nombre que ya está en tu lista (sin distinguir mayúsculas ni tildes) y el botón se desactiva mientras se crea.
+- **Nombres únicos**: `clanNames/{clave}` → `{clanId, name}`, donde la clave es el nombre en minúsculas con los espacios colapsados (`clanNameKey` en `js/store.js` = `nameKey()` en `firestore.rules`). Crear o renombrar un clan exige reservar la clave en el mismo batch, así que dos clanes no pueden llamarse igual aunque alguien se salte la interfaz. Al renombrar se libera el nombre anterior; al borrar o fusionar se libera el del clan borrado.
+- **Un clan por usuario**: `clanOwners/{uid}` → `{clanId}` se crea junto con el clan y las reglas no dejan crear otro mientras exista. El super admin (`admins/{uid}`) no tiene límite. Al borrar el clan se libera el cupo.
+- **Migración** (una vez, se puede repetir): Admin → *Nombres únicos* → *Reservar nombres de clanes existentes*. Reserva el nombre de cada clan existente (si hay repetidos se lo queda el más antiguo) y registra el clan que creó cada usuario; los repetidos se listan para renombrarlos o fusionarlos. No borra nada; los clanes sin reserva siguen funcionando, solo que no se pueden renombrar a un nombre tomado.
+- Pruebas: `node test/unique.test.mjs` (mismo comando `emulators:exec`).
 - Prueba de fusión contra el emulador: `node test/merge.test.mjs` (mismo comando `emulators:exec` que las reglas).
 
 ## Interfaz

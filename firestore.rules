@@ -33,6 +33,17 @@ service cloud.firestore {
     // nick público (único dato de identidad visible para otros miembros): 2-20 caracteres y sin '@'
     function nickOk(v) { return v is string && v.size() >= 2 && v.size() <= 20 && !v.matches('.*@.*'); }
     function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    // --- Nombres únicos y un clan por usuario ---
+    // clave del nombre: minúsculas, espacios repetidos colapsados en uno, sin espacio en los bordes y '/' cambiado por '_'.
+    // js/store.js (clanNameKey) calcula exactamente lo mismo.
+    function nameKey(n) { return n.lower().replace('[\\t\\n\\f\\r ]+', ' ').replace('^ | $', '').replace('/', '_'); }
+    function clanDoc(clanId) { return /databases/$(database)/documents/clans/$(clanId); }
+    function namePath(key) { return /databases/$(database)/documents/clanNames/$(key); }
+    function creatorPath(uid) { return /databases/$(database)/documents/clanOwners/$(uid); }
+    // el nombre que queda tras la escritura está reservado para este clan en clanNames
+    function nameReservedFor(clanId) {
+      return getAfter(namePath(nameKey(request.resource.data.name))).data.clanId == clanId;
+    }
 
     // --- Administración global ---
     match /admins/{uid} {
@@ -100,6 +111,42 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Índice de nombres: clanNames/{nombre normalizado} -> {clanId, name}. Un documento por nombre = nombres únicos.
+    match /clanNames/{key} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['clanId', 'name'])
+        && str(request.resource.data.clanId, 40) && str(request.resource.data.name, 60)
+        && existsAfter(clanDoc(request.resource.data.clanId))
+        && nameKey(getAfter(clanDoc(request.resource.data.clanId)).data.name) == key
+        && (
+          // al crear el clan en el mismo batch
+          (!exists(clanDoc(request.resource.data.clanId)) && getAfter(clanDoc(request.resource.data.clanId)).data.createdBy == request.auth.uid)
+          // al renombrar (o reservar el nombre actual): dueño, admin de su comunidad o super admin
+          || isOwner(request.resource.data.clanId) || canManageClan(request.resource.data.clanId)
+        );
+      allow update: if false;
+      // se libera cuando el clan ya no existe o ya no se llama así (borrado, fusión o cambio de nombre)
+      allow delete: if isAdmin() || !existsAfter(clanDoc(resource.data.clanId))
+        || nameKey(getAfter(clanDoc(resource.data.clanId)).data.name) != key;
+    }
+    // Clan creado por cada usuario: clanOwners/{uid} -> {clanId}. Solo uno por usuario (el super admin no tiene límite).
+    match /clanOwners/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['clanId']) && str(request.resource.data.clanId, 40)
+        && (
+          (request.auth.uid == uid && !exists(clanDoc(request.resource.data.clanId))
+            && getAfter(clanDoc(request.resource.data.clanId)).data.createdBy == uid)
+          // migración de clanes existentes
+          || (isAdmin() && exists(clanDoc(request.resource.data.clanId)))
+        );
+      allow update: if false;
+      // se libera al borrar (o fusionar) el clan creado
+      allow delete: if isAdmin() || (signedIn() && request.auth.uid == uid && !existsAfter(clanDoc(resource.data.clanId)));
+    }
+
     // --- Pantalla pública: resumen opcional, legible por cualquiera ---
     match /publicClans/{clanId} {
       allow read: if true;
@@ -120,9 +167,15 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['name', 'createdBy', 'createdAt', 'settings'])
         && request.resource.data.createdBy == request.auth.uid
         && str(request.resource.data.name, 60)
-        && getAfter(memberPath(clanId)).data.role == 'owner';
+        && getAfter(memberPath(clanId)).data.role == 'owner'
+        // nombre único: se reserva clanNames/{clave} en el mismo batch (falla si otro clan ya lo tiene)
+        && nameReservedFor(clanId)
+        // un clan por usuario: clanOwners/{uid} no debe existir antes y se crea en el mismo batch (salvo super admin)
+        && (isAdmin() || (!exists(creatorPath(request.auth.uid)) && getAfter(creatorPath(request.auth.uid)).data.clanId == clanId));
       allow update: if (isOwner(clanId) || canManageClan(clanId)) && onlyChanged(['name', 'settings'])
-        && str(request.resource.data.name, 60);
+        && str(request.resource.data.name, 60)
+        // renombrar exige reservar el nombre nuevo (los ajustes se pueden cambiar sin tocar el nombre)
+        && (request.resource.data.name == resource.data.name || nameReservedFor(clanId));
       // borrar un clan (con sus jugadores, registros y miembros): solo su dueño o el super admin
       allow delete: if isOwner(clanId) || isAdmin();
 

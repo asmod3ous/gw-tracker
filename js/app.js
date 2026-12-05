@@ -150,7 +150,7 @@ async function loadClans() {
 function renderNoClan(code = '') {
   $('#tabs').hidden = true;
   main().innerHTML = `<div class="grid2">
-    <div class="card"><h2>Crear clan</h2><p class="muted">Serás el dueño y podrás invitar a otros.</p>
+    <div class="card"><h2>Crear clan</h2><p class="muted">Serás el dueño y podrás invitar a otros. Cada usuario puede crear un solo clan y no puede repetirse el nombre de otro clan.</p>
       <div class="row"><input id="newName" placeholder="Nombre del clan" maxlength="60"><button class="primary" id="create">Crear</button></div>
       <p class="muted">Si tu clan ya existe en la app, no lo crees de nuevo: pide el código al dueño y únete.</p><p id="createMsg" class="err-msg"></p></div>
     <div class="card"><h2>Unirme a un clan</h2><p class="muted">Pega el código que te pasó el dueño. Quedarás pendiente hasta que te acepte.</p>
@@ -801,8 +801,7 @@ async function renderCommunity() {
 async function promptRenameClan(c) {
   const n = (prompt(t('Nuevo nombre del clan'), c.name) || '').trim().slice(0, 60);
   if (!n || n === c.name) return false;
-  const dup = state.clans.find(x => x.id !== c.id && clanKey(x.name) === clanKey(n));
-  if (dup && !confirm(t('Ya hay otro clan llamado “{n}”. ¿Usar el mismo nombre de todas formas?', { n: dup.name }))) return false;
+  // la unicidad la comprueba el store (y la exigen las reglas): si el nombre está tomado lanza un error con el aviso
   await state.store.renameClan(c.id, n);
   c.name = n;
   const mine = state.clans.find(x => x.id === c.id); if (mine) mine.name = n;
@@ -864,6 +863,9 @@ async function renderAdmin() {
         <label class="f">Se queda (destino)<select id="mergeDst"><option value="">Elegir…</option>${clanOpts()}</select></label>
         <button class="primary" id="mergeGo">Fusionar</button></div>
       <p id="clanAdmMsg" class="muted"></p></div>
+    <div class="card"><h2>Nombres únicos</h2>
+      <p class="muted">Reserva el nombre de cada clan existente (si hay nombres repetidos, se lo queda el clan más antiguo) y registra qué clan creó cada usuario para aplicar el límite de un clan por usuario. No borra ni cambia ningún clan. Se puede repetir sin problema.</p>
+      <div class="row"><button class="primary" id="reserve">Reservar nombres de clanes existentes</button></div><p id="reserveMsg" class="muted"></p></div>
     <div class="card"><h2>Privacidad</h2>
       <p class="muted">Los miembros de un clan solo muestran su nick. Si hay miembros creados antes de este cambio, este botón borra de su ficha el correo y el nombre real (siguen guardados solo en el perfil privado de cada usuario, que solo tú puedes leer).</p>
       <div class="row"><button class="primary" id="clean">Limpiar datos personales de los clanes</button><span id="cleanMsg" class="muted"></span></div></div>
@@ -897,6 +899,16 @@ async function renderAdmin() {
     } catch (err) { console.error(err); clanMsg(err.message, true); if ($('#mergeGo')) $('#mergeGo').disabled = false; return; }
     const rm = e.target.closest('[data-rm]');
     if (rm) { await state.store.removeGlobalViewer(rm.dataset.rm); renderAdmin(); }
+    if (e.target.id === 'reserve') {
+      $('#reserve').disabled = true; $('#reserveMsg').textContent = t('Reservando…');
+      try {
+        const r = await state.store.adminReserveClanNames();
+        $('#reserveMsg').innerHTML = esc(t('Listo: {n} nombre(s) reservados y {o} creador(es) registrados.', { n: r.names, o: r.owners }))
+          + (r.duplicates.length ? '<br><span class="err-msg">' + esc(t('Nombres repetidos sin reservar (renómbralos o fusiónalos):')) + '</span> '
+            + r.duplicates.map(d => `“${esc(d.name)}” (<code>${esc(d.id)}</code>) → ${esc(t('ya lo tiene'))} “${esc(d.holderName)}” (<code>${esc(d.holderId)}</code>)`).join(' · ') : '');
+      } catch (err) { console.error(err); $('#reserveMsg').textContent = err.message; }
+      $('#reserve').disabled = false;
+    }
     if (e.target.id === 'clean') {
       $('#clean').disabled = true; $('#cleanMsg').textContent = t('Limpiando…');
       try { const r = await state.store.adminCleanMembers(); $('#cleanMsg').textContent = t('Listo: {n} fichas limpiadas de {m}.', { n: r.cleaned, m: r.total }); }
