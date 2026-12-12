@@ -73,6 +73,11 @@ export const EN = {
   // semanas
   'Semana': 'Week', 'Borrar semana': 'Delete week', 'El más malo de la semana:': 'Worst of the week:', 'El más malo de la temporada:': 'Worst of the season:',
   'Aún no hay registros.': 'There are no records yet.', 'Ve a': 'Go to',
+  'y los': 'and the', 'Corregir (valor de esta semana)': 'Correct (this week\'s value)',
+  'de cada jugador en este registro (por ejemplo, un número mal leído por el OCR o jugadores que entraron a mitad de temporada); se guarda al instante y recalcula winrate y participación.':
+    'of each player in this record (for example, a number misread by the OCR or players who joined mid-season); it saves instantly and recalculates winrate and participation.',
+  'Hay jugadores con más ataques que fichas en el periodo: {n}. Corrige los números (o la semana) antes de guardar.':
+    'Some players have more attacks than tokens in the period: {n}. Fix the numbers (or the week) before saving.',
   'Puedes corregir los': 'You can correct the', 'de cada jugador en este registro (por ejemplo, jugadores que entraron a mitad de temporada); se guarda al instante y recalcula winrate y participación.':
     'of each player in this record (for example, players who joined mid-season); it saves instantly and recalculates winrate and participation.',
   // jugadores
@@ -194,6 +199,7 @@ export const PATTERNS = [
   [/^Parecido a (.+) \((\d+)%\)$/, (n, p) => `Similar to ${n} (${p}%)`],
   [/^Más ataques \((\d+)\) que fichas \((\d+)\): revisa la semana$/, (a, b) => `More attacks (${a}) than tokens (${b}): check the week`],
   [/^(\d+) no hechos \(cuentan como derrota\)$/, n => `${n} undone (count as a loss)`],
+  [/^Ataque (\w): el OCR leyó (\d+), corregido a (\d+) \(ícono leído como número\)\. Compara con la miniatura$/, (k, a, b) => `Attack ${k}: OCR read ${a}, corrected to ${b} (icon read as a digit). Compare with the thumbnail`],
   [/^En (\d+) capturas$/, n => `In ${n} screenshots`],
   [/^Imagen (\d+)\/(\d+): (.*)$/, (a, b, m) => `Image ${a}/${b}: ${translateStatus(m)}`],
   [/^(.*) · (\d+) jugadores$/, (n, p) => `${n} · ${p} players`],

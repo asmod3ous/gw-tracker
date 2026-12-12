@@ -141,6 +141,17 @@ export function worstPlayer(rows) {
   return r[0] || null;
 }
 
+/**
+ * El OCR a veces lee el ícono de la estadística como dígitos pegados al número ("806 Losses" cuando era "6").
+ * Si el valor es imposible (fuera de [min, max]), prueba quitando dígitos de la izquierda y devuelve el
+ * primer valor que cabe (el más largo), o null si ninguno sirve.
+ */
+export function trimIconDigits(v, min, max) {
+  const s = String(v ?? '');
+  for (let i = 1; i < s.length; i++) { const c = parseInt(s.slice(i), 10); if (c >= min && c <= max) return c; }
+  return null;
+}
+
 function pick(e) { const o = {}; for (const k of KEYS) o[k] = e[k] ?? 0; return o; }
 
 /** Sábado más reciente (o hoy si es sábado), en formato YYYY-MM-DD local. */
