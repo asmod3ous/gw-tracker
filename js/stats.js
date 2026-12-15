@@ -166,3 +166,55 @@ export function toCsv(rows) {
   const lines = rows.map(r => [r.name, r.retired ? 'Retirado' : 'Activo', 'S.Rank.' + (r.rank ?? ''), r.weeks ?? '', r.ow, r.od, r.ol, r.undone, r.dw, r.dd, r.dl, pct(r.atkWr), pct(r.defWr), r.atk, pct(r.participation)]);
   return [head, ...lines].map(l => l.map(c => /[",;\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c).join(',')).join('\n');
 }
+
+/** Semanas completas entre dos fechas YYYY-MM-DD (redondeado, mínimo 0). */
+export function weeksBetween(a, b) {
+  const t = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a || '') || !/^\d{4}-\d{2}-\d{2}$/.test(b || '')) return null;
+  return Math.max(0, Math.round((t(b) - t(a)) / 864e5 / 7));
+}
+
+/**
+ * Semana sugerida para una carga nueva: la anterior + las semanas que pasaron según las fechas
+ * (si falta una semana de capturas, no se asume +1: el periodo cubre las dos y las fichas cuadran).
+ */
+export function nextWeekNo(prev, date) {
+  if (!prev) return null;
+  const gap = weeksBetween(prev.date, date);
+  return (prev.weekNo ?? 0) + Math.max(1, gap ?? 1);
+}
+
+/**
+ * Cambia la semana (weekNo) de un registro guardado y recalcula lo que depende del intervalo:
+ * fichas posibles, semanas de cada jugador y "no hechos" automáticos (los editados a mano se respetan).
+ * También hay que pasar el registro siguiente por aquí (con su propio weekNo) porque su intervalo cambia.
+ */
+export function reweekSnapshot(snap, prev, weekNo, perWeek = PER_WEEK, oldPrevWeekNo = prev?.weekNo) {
+  const oldInt = Math.max(1, (snap.weekNo ?? 1) - (oldPrevWeekNo ?? 0));
+  const newInt = Math.max(1, weekNo - (prev?.weekNo ?? 0));
+  const entries = {};
+  for (const [pid, e] of Object.entries(snap.entries || {})) {
+    const p = prev?.entries?.[pid];
+    const delta = atkOf(e) - atkOf(p);
+    const oldWeeks = entryWeeks(e, snap, perWeek);
+    // quien ya estaba cuenta el intervalo completo; quien entró conserva sus semanas (como máximo el intervalo)
+    const weeks = !prev || p ? (oldWeeks >= oldInt ? newInt : Math.min(oldWeeks, newInt)) : Math.min(oldWeeks, newInt);
+    const autoOld = p || !prev ? Math.max(0, perWeek * oldWeeks - delta) : 0;
+    const n = { ...e, weeks };
+    if (e.undone == null || e.undone === autoOld) n.undone = p || !prev ? Math.max(0, perWeek * weeks - delta) : (e.undone ?? 0);
+    entries[pid] = n;
+  }
+  return { date: snap.date, season: snap.season, weekNo, possibleAttacks: perWeek * newInt, entries };
+}
+
+/** Jugadores con exactamente los mismos 6 números (y no todo en cero): típico de una fila leída dos veces. */
+export function sameStatsGroups(items, get = (it, k) => it[k]) {
+  const groups = new Map();
+  for (const it of items) {
+    const v = KEYS.map(k => get(it, k));
+    if (v.some(x => x == null) || v.every(x => !x) || v.reduce((a, b) => a + b, 0) < 10) continue;
+    const key = v.join('/');
+    groups.set(key, [...(groups.get(key) || []), it]);
+  }
+  return [...groups.values()].filter(g => g.length > 1);
+}
