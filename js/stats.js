@@ -23,14 +23,15 @@ export function previousSnapshot(snaps, snap) {
 export function diffSnapshot(snap, prev) {
   const out = {};
   for (const [pid, e] of Object.entries(snap.entries || {})) {
-    const p = prev?.entries?.[pid];
-    const d = { name: e.name, rank: e.rank, flags: [] };
+    // rebase: el registro anterior de este jugador estaba mal leído; esta carga es su nueva base (acumulado desde la semana 1)
+    const p = e.rebase ? null : prev?.entries?.[pid];
+    const d = { name: e.name, rank: e.rank, flags: e.rebase && prev?.entries?.[pid] ? ['rebase'] : [] };
     for (const k of KEYS) {
       const v = (e[k] ?? 0) - (p ? (p[k] ?? 0) : 0);
       d[k] = v;
       if (v < 0) d.flags.push('baja');
     }
-    if (!p && prev) d.flags.push('nuevo');
+    if (!p && prev && !e.rebase) d.flags.push('nuevo');
     out[pid] = d;
   }
   return out;
@@ -88,7 +89,7 @@ const atkOf = e => (e?.ow ?? 0) + (e?.od ?? 0) + (e?.ol ?? 0);
 export function entryUndone(pid, snap, prev, perWeek = PER_WEEK) {
   const e = snap.entries?.[pid];
   if (e?.undone != null) return Math.max(0, e.undone);
-  const delta = atkOf(e) - atkOf(prev?.entries?.[pid]);
+  const delta = atkOf(e) - (e?.rebase ? 0 : atkOf(prev?.entries?.[pid]));
   return Math.max(0, perWeek * entryWeeks(e, snap, perWeek) - delta);
 }
 
@@ -105,6 +106,7 @@ export function seasonTable(snaps, season, players, perWeek = PER_WEEK) {
     const prev = idx ? s[idx - 1] : null;
     for (const [pid, e] of Object.entries(snap.entries || {})) {
       const a = acc[pid] || (acc[pid] = { weeks: 0, undone: 0, first: snap.date });
+      if (e.rebase) { a.weeks = 0; a.undone = 0; } // su acumulado se rehízo en este registro: lo anterior no cuenta
       a.weeks += entryWeeks(e, snap, perWeek);
       a.undone += entryUndone(pid, snap, prev, perWeek);
       a.entry = e; a.lastDate = snap.date;
@@ -194,6 +196,11 @@ export function reweekSnapshot(snap, prev, weekNo, perWeek = PER_WEEK, oldPrevWe
   const newInt = Math.max(1, weekNo - (prev?.weekNo ?? 0));
   const entries = {};
   for (const [pid, e] of Object.entries(snap.entries || {})) {
+    if (e.rebase) { // base rehecha: cuenta desde la semana 1
+      const n = { ...e, weeks: weekNo };
+      if (e.undone == null || e.undone === Math.max(0, perWeek * entryWeeks(e, snap, perWeek) - atkOf(e))) n.undone = Math.max(0, perWeek * weekNo - atkOf(e));
+      entries[pid] = n; continue;
+    }
     const p = prev?.entries?.[pid];
     const delta = atkOf(e) - atkOf(p);
     const oldWeeks = entryWeeks(e, snap, perWeek);

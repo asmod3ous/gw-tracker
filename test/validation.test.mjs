@@ -39,6 +39,16 @@ const items = [{ name: 'A', ow: 20, od: 3, ol: 1, dw: 2, dd: 1, dl: 5 }, { name:
 const g = sameStatsGroups(items);
 ok('detecta filas con los mismos números (y no las de pocos ataques)', g.length === 1 && g[0].map(x => x.name).join() === 'A,B');
 
+// --- base rehecha (registro anterior mal leído, sin borrarlo) ---
+const { seasonTable } = await import(base + 'stats.js');
+const bad = { date: '2026-12-12', season: 'T', weekNo: 6, possibleAttacks: 54, entries: { r: mk(3, 0, 0, { weeks: 1, undone: 0 }), j: mk(36, 15, 3, { weeks: 6, undone: 0 }) } };
+const good = { date: '2026-12-19', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { r: mk(55, 3, 1, { weeks: 7, undone: 4, rebase: true }), j: mk(42, 17, 4, { weeks: 1, undone: 0 }) } };
+const st = seasonTable([bad, good], 'T', {}, 9).find(x => x.pid === 'r');
+ok('rebase: temporada usa 7 semanas y 4 no hechos (no suma el dato malo)', st.weeks === 7 && st.undone === 4 && st.atk === 59 && st.possible === 63);
+const wr = weekTable([bad, good], good, {}, 9).find(x => x.pid === 'r');
+ok('rebase: la semana no resta el dato malo y se marca', wr.ow === 55 && wr.flags.includes('rebase') && !wr.flags.includes('baja'));
+ok('rebase: reweek cuenta desde la semana 1', reweekSnapshot(good, bad, 8, 9).entries.r.weeks === 8 && reweekSnapshot(good, bad, 8, 9).entries.r.undone === 13);
+
 if (process.argv[2] === 'unit') process.exit();
 
 // --- interfaz ---
@@ -65,5 +75,18 @@ const s2 = JSON.parse(w.localStorage.getItem('gwt')).clans.c1.snapshots['2026-11
 ok('registro re-numerado: semana 5, posibles 18', s2.weekNo === 5 && s2.possibleAttacks === 18 && s2.entries.p0.weeks === 2);
 wk.value = '3'; doc.querySelector('#wkNo').value = '3'; doc.querySelector('#wkNo').dispatchEvent(new w.Event('change', { bubbles: true })); await sleep(200);
 ok('no deja poner una semana igual o menor a la anterior', /La semana debe estar entre 4 y/.test(txt()));
+// segunda carga: Zeta6 no cuadra con el registro anterior (24 → 63 ataques) -> usar esta carga como su base
+globalThis.__extraRow = true;
+doc.querySelector('[data-tab=upload]').click(); await sleep(200);
+const ev2 = new w.Event('drop', { bubbles: true }); ev2.dataTransfer = { files: [new w.File(['x'], 'd.png', { type: 'image/png' })] };
+doc.querySelector('#drop').dispatchEvent(ev2); await sleep(100);
+doc.querySelector('#go').click(); await sleep(500);
+ok('avisa que Zeta6 no cuadra y ofrece usarla como base', /no cuadran con el registro anterior \(Zeta6\)/.test(txt()) && !!doc.querySelector('#rebaseAll'));
+doc.querySelector('#rebaseAll').click(); await sleep(100);
+ok('tras marcarla ya no hay "más ataques que fichas"', !/Más ataques/.test(txt()) && /esta carga es su nueva base/.test(txt()));
+doc.querySelector('#save').click(); await sleep(600);
+const all = JSON.parse(w.localStorage.getItem('gwt')).clans.c1.snapshots;
+const newest = all[Object.keys(all).sort().pop()];
+ok('guardado con rebase y el registro anterior intacto', newest.entries.p5?.rebase === true && all['2026-11-21'].entries.p5.ow === 24);
 console.log('errores:', errors); if (errors.length) process.exitCode = 1;
 process.exit();

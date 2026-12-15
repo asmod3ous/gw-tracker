@@ -353,7 +353,7 @@ function resolveCollisions(rows) {
 const ATK = ['ow', 'od', 'ol'];
 /** Ataques de la fila en este periodo (acumulado actual − acumulado del registro anterior). */
 function atkDeltaOf(it, prev) {
-  const p = prev?.entries?.[it.playerId];
+  const p = it.rebase ? null : prev?.entries?.[it.playerId];
   return ATK.reduce((s, k) => s + (it[k] ?? 0) - (p ? (p[k] ?? 0) : 0), 0);
 }
 /**
@@ -392,17 +392,19 @@ function autoUndone(it, prev) {
   // Quien entró a mitad de periodo (no estaba en el registro anterior, o en la línea base tiene muy pocos ataques)
   // no pudo "omitir" ataques: no hechos = 0 por defecto (editable).
   if (enteredMidPeriod(it, prev)) return 0;
-  const p = prev?.entries?.[it.playerId];
+  const p = it.rebase ? null : prev?.entries?.[it.playerId];
   const delta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
   return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - delta);
 }
 const itemUndone = (it, prev) => it.undone ?? autoUndone(it, prev);
 function enteredMidPeriod(it, prev) {
+  if (it.rebase) return false;
   if (prev) return !prev.entries?.[it.playerId];
   return autoWeeks(it, prev).suspect;
 }
 /** Semanas automáticas: intervalo completo para quien ya estaba; estimación por ataques para quien entra (o en la línea base). */
 function autoWeeks(it, prev) {
+  if (it.rebase) return { weeks: state.review.weekNo, suspect: false }; // base rehecha: toda la temporada
   const interval = defaultWeeks(state.review.weekNo, prev);
   const known = prev?.entries?.[it.playerId];
   if (known) return { weeks: interval, suspect: false };
@@ -423,7 +425,8 @@ function reviewIssues(it, prev) {
   if (it.maybe) iss.push(['warn', `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
   if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
   const p = prev?.entries?.[it.playerId];
-  if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
+  if (it.rebase) iss.push(['ok', `Su dato del ${prev?.date} estaba mal: esta carga es su nueva base (semanas 1 a ${state.review.weekNo})`]);
+  else if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
   const atkDelta = atkDeltaOf(it, prev);
   const poss = itemWeeks(it, prev) * state.review.perWeek;
   const aw = autoWeeks(it, prev);
@@ -451,6 +454,7 @@ function renderReview() {
     const best = missing.map(n => [n, similarity(it.name, n)]).sort((a, b) => b[1] - a[1])[0];
     if (best[1] >= 0.5) it.maybe = best[0];
   }
+  const badPrev = prev ? R.items.filter(it => !it.rebase && prev.entries?.[it.playerId] && (atkDeltaOf(it, prev) > itemWeeks(it, prev) * R.perWeek || KEYS.some(k => (it[k] ?? 0) < (prev.entries[it.playerId][k] ?? 0)))) : [];
   const fewAtk = R.items.filter(it => it.undone == null && autoWeeks(it, prev).suspect).length;
   const newcomers = prev ? R.items.filter(it => !prev.entries?.[it.playerId]).length : 0;
   const dateGap = prev ? weeksBetween(prev.date, R.date) : null;
@@ -467,7 +471,7 @@ function renderReview() {
       <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
       <td><input type="number" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" style="width:50px;${autoWeeks(it, prev).suspect && it.undone == null ? 'border-color:#d29922' : ''}" title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></td>
       ${KEYS.map(num).join('')}
-      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</td>
+      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}${p ? ` <button data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>` : ''}</td>
       <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
   }).join('');
   main().innerHTML = `<div class="card">
@@ -488,6 +492,7 @@ function renderReview() {
     ${prev && R.weekNo - (prev.weekNo ?? 0) > 1 ? `<p class="badge warn">Esta carga cubre ${R.weekNo - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${R.weekNo}): fichas posibles ${R.perWeek} × ${R.weekNo - (prev.weekNo ?? 0)}.</p>` : ''}
     ${R.items.length >= 6 && fewAtk >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${fewAtk} jugadores tienen muy pocos ataques para el periodo. Si en el juego tienen más, el OCR perdió dígitos o la captura no es de la pestaña Current Season (2 o 3 ataques es lo de una sola guerra): compara cada uno con su miniatura antes de guardar.</p>` : ''}
     ${R.items.length >= 6 && newcomers >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${newcomers} filas no se reconocieron como jugadores del registro anterior. Puede que los nombres estén mal leídos: asígnalos en la columna "Jugador" para no crear jugadores duplicados.</p>` : ''}
+    ${badPrev.length ? `<p class="err-msg">${badPrev.length} jugador(es) no cuadran con el registro anterior (${esc(badPrev.slice(0, 8).map(i => i.name).join(', '))}). Si ese registro estaba mal leído, usa esta carga como su nueva base: el registro anterior no se borra. <button id="rebaseAll">Usar como base para esos ${badPrev.length}</button></p>` : ''}
     ${missing.length ? `<p class="badge warn">No aparecen en estas capturas y se marcarán como retirados: ${missing.map(esc).join(', ')}</p>` : ''}
   </div>
   <div class="card tablewrap"><table>
@@ -514,6 +519,9 @@ function renderReview() {
     renderReview();
   };
   main().onclick = e => {
+    const rb = e.target.closest('[data-rebase]');
+    if (rb) { const it = R.items[+rb.dataset.rebase]; it.rebase = !it.rebase; it.undone = null; return renderReview(); }
+    if (e.target.id === 'rebaseAll') { for (const it of badPrev) { it.rebase = true; it.undone = null; } return renderReview(); }
     const d = e.target.closest('[data-del]');
     if (d) { R.items.splice(+d.dataset.del, 1); renderReview(); }
   };
@@ -531,7 +539,7 @@ async function saveReview() {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(R.date) || !R.season) { msg.innerHTML = '<span class="err-msg">Revisa fecha y temporada.</span>'; return; }
   const over = R.items.filter(it => atkDeltaOf(it, prev) > itemWeeks(it, prev) * R.perWeek);
   if (over.length) { msg.innerHTML = `<span class="err-msg">${esc(t('Hay jugadores con más ataques que fichas en el periodo: {n}. Corrige los números (o la semana) antes de guardar.', { n: over.map(i => i.name).join(', ') }))}</span>`; return; }
-  const drops = prev ? R.items.filter(it => { const p = prev.entries?.[it.playerId]; return p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0)); }) : [];
+  const drops = prev ? R.items.filter(it => { const p = !it.rebase && prev.entries?.[it.playerId]; return p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0)); }) : [];
   if (drops.length && !confirm(t('{n} jugador(es) tienen números menores que en el registro anterior ({who}). Los acumulados de la temporada no pueden bajar: casi siempre es un error de lectura o de captura. ¿Guardar igual?', { n: drops.length, who: drops.slice(0, 8).map(i => i.name).join(', ') }))) return;
   const noName = R.items.filter(it => !it.playerId && [...(it.name || '')].length < 2);
   if (noName.length) { msg.innerHTML = `<span class="err-msg">${esc(t('Hay {n} fila(s) sin nombre: escríbelo o elige el jugador.', { n: noName.length }))}</span>`; return; }
@@ -555,7 +563,7 @@ async function saveReview() {
         if (extra.length || it.name !== p.name)
           await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
       }
-      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
+      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])), ...(it.rebase && prev?.entries?.[pid] ? { rebase: true } : {}) };
     }
     const snap = { date: R.date, season: R.season, weekNo: R.weekNo, possibleAttacks: R.perWeek * (R.weekNo - (prev?.weekNo ?? 0)), entries };
     await state.store.saveSnapshot(cid, snap);
@@ -590,7 +598,7 @@ function statsTable(rows, { flags = false, editWeeks = false, editStats = false 
       ${['ow', 'od', 'ol'].map(k => `<td>${statCell(r, k, editStats)}</td>`).join('')}<td>${editWeeks ? `<input type="number" min="0" max="99" data-upid="${esc(r.pid)}" value="${r.undone}" style="width:48px" title="No hechos (editable)">` : r.undone}</td>${['dw', 'dd', 'dl'].map(k => `<td>${statCell(r, k, editStats)}</td>`).join('')}
       <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.atk}</td>
       <td style="${heat(r.participation)}">${pct(r.participation)}</td>
-      ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : 'warn'}">${f === 'baja' ? 'Número bajó' : 'Nuevo'}</span>`).join('')}</td>` : ''}
+      ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : f === 'rebase' ? 'ok' : 'warn'}" ${f === 'rebase' ? 'title="Su registro anterior estaba mal leído: esta carga es su acumulado de toda la temporada"' : ''}>${f === 'baja' ? 'Número bajó' : f === 'rebase' ? 'Base corregida' : 'Nuevo'}</span>`).join('')}</td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
 const statCell = (r, k, edit) => edit && !r.retired
@@ -724,7 +732,7 @@ function renderWeeks() {
     const pid = ds.upid || ds.spid; if (!pid || !snap.entries[pid]) return;
     const n = Math.max(0, parseInt(e.target.value, 10) || 0);
     // los registros guardan acumulados: el valor de la semana se suma al del registro anterior
-    const patch = ds.upid ? { undone: n } : KEYS.includes(ds.k) ? { [ds.k]: (prev?.entries?.[pid]?.[ds.k] ?? 0) + n } : null;
+    const patch = ds.upid ? { undone: n } : KEYS.includes(ds.k) ? { [ds.k]: (snap.entries[pid].rebase ? 0 : (prev?.entries?.[pid]?.[ds.k] ?? 0)) + n } : null;
     if (!patch) return;
     const entries = { ...snap.entries, [pid]: { ...snap.entries[pid], ...patch } };
     const upd = { date: snap.date, season: snap.season, weekNo: snap.weekNo ?? 1, possibleAttacks: snap.possibleAttacks, entries };
