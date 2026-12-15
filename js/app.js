@@ -1,9 +1,9 @@
 import { createStore, clanKey } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
-import { matchPlayer, similarity } from './match.js';
+import { matchPlayer, similarity, minScore } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
 import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
-import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits } from './stats.js';
+import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups } from './stats.js';
 
 // ---------- utilidades de UI ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -281,8 +281,12 @@ function buildReview(lists, warnings) {
   const players = state.players;
   // emparejar cada lectura con un jugador conocido, y unir duplicados entre capturas
   for (const list of lists) for (const r of list) r.match = matchPlayer(r.name, players);
-  let rows = mergeRows(lists, r => r.match.player ? 'p:' + r.match.player.id : 'n:' + normalizeName(r.name));
-  // nombres nuevos casi iguales con los mismos números = misma persona leída distinto
+  // 1) la misma lectura en varias capturas (mismo nombre normalizado) es la misma fila
+  let rows = mergeRows(lists, r => normalizeName(r.name) ? 'n:' + normalizeName(r.name) : '');
+  // 2) dos lecturas distintas que apuntan al mismo jugador: si los números cuadran es la misma persona leída
+  //    distinto (se unen); si no, son dos personas y la más dudosa queda sin asignar para revisarla.
+  rows = resolveCollisions(rows);
+  // 3) nombres nuevos casi iguales con los mismos números = misma persona leída distinto
   const out = [];
   for (const r of rows) {
     const dup = out.find(o => !o.match.player && !r.match.player && similarity(o.name, r.name) >= 0.6 && KEYS.every(k => val(o, k) === val(r, k)));
@@ -294,6 +298,7 @@ function buildReview(lists, warnings) {
   const items = out.map(r => ({
     thumb: r.thumb, ocrName: r.name, name: r.match.player?.name || r.name,
     playerId: r.match.player?.id || '', score: r.match.score, exact: r.match.exact,
+    ambiguous: r.match.ambiguous?.name || null,
     rank: r.rank, seen: r.seen || 1, ocrIssues: r.issues,
     ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l,
   }));
@@ -308,14 +313,47 @@ function buildReview(lists, warnings) {
   const sameSeasonPrev = last && !newSeason;
   const perWeek = settings.attacksPerWeek ?? PER_WEEK;
   // semana de la temporada: la siguiente a la última cargada, o (si es la primera carga) estimada por el máximo de ataques
-  const weekNo = sameSeasonPrev ? (last.weekNo ?? 0) + 1 : guessWeekNo(maxAtk, perWeek);
-  state.review = { items, warnings, newSeason, date: lastSaturday(), season, weekNo, weekGuessed: !sameSeasonPrev, perWeek };
+  // (si pasó más de una semana desde la última carga, se cuentan por la fecha: no se pierde el correlativo)
+  const date = lastSaturday();
+  const weekNo = sameSeasonPrev ? nextWeekNo(last, date) : guessWeekNo(maxAtk, perWeek);
+  state.review = { items, warnings, newSeason, date, season, weekNo, weekGuessed: !sameSeasonPrev, weekManual: false, perWeek };
   fixImplausible(items);
+}
+/** ¿Los números de dos lecturas son compatibles (difieren como mucho en una casilla)? */
+function compatibleRows(a, b) {
+  let diff = 0;
+  for (const s of ['off', 'def']) for (const x of ['w', 'd', 'l']) if (a[s][x] != null && b[s][x] != null && a[s][x] !== b[s][x]) diff++;
+  return diff <= 1;
+}
+/** Resuelve filas que el emparejamiento difuso mandó al mismo jugador (ver buildReview). */
+function resolveCollisions(rows) {
+  const byPlayer = new Map();
+  for (const r of rows) if (r.match.player) byPlayer.set(r.match.player.id, [...(byPlayer.get(r.match.player.id) || []), r]);
+  const drop = new Set();
+  for (const group of byPlayer.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => (b.match.exact - a.match.exact) || (b.match.score - a.match.score) || ((b.seen || 1) - (a.seen || 1)));
+    const keep = group[0];
+    for (const r of group.slice(1)) {
+      if (compatibleRows(keep, r)) {
+        const differs = ['off', 'def'].some(s => ['w', 'd', 'l'].some(x => r[s][x] != null && keep[s][x] != null && keep[s][x] !== r[s][x]));
+        for (const s of ['off', 'def']) for (const x of ['w', 'd', 'l']) if (keep[s][x] == null) keep[s][x] = r[s][x];
+        if (differs && !keep.issues.includes('Lecturas distintas entre capturas')) keep.issues = [...keep.issues, 'Lecturas distintas entre capturas'];
+        keep.seen = (keep.seen || 1) + (r.seen || 1);
+        drop.add(r);
+      } else {
+        const who = r.match.player.name;
+        r.match = { player: null, score: r.match.score, exact: false, ambiguous: null };
+        r.issues = [...r.issues, `Se parece a ${who}, pero ${who} ya está en otra fila con otros números: ¿es otro jugador? Elige en "Jugador"`];
+      }
+    }
+  }
+  return rows.filter(r => !drop.has(r));
 }
 const ATK = ['ow', 'od', 'ol'];
 /** Ataques de la fila en este periodo (acumulado actual − acumulado del registro anterior). */
 function atkDeltaOf(it, prev) {
-  const p = prev?.entries?.[it.playerId];
+  const p = it.rebase ? null : prev?.entries?.[it.playerId];
   return ATK.reduce((s, k) => s + (it[k] ?? 0) - (p ? (p[k] ?? 0) : 0), 0);
 }
 /**
@@ -354,17 +392,19 @@ function autoUndone(it, prev) {
   // Quien entró a mitad de periodo (no estaba en el registro anterior, o en la línea base tiene muy pocos ataques)
   // no pudo "omitir" ataques: no hechos = 0 por defecto (editable).
   if (enteredMidPeriod(it, prev)) return 0;
-  const p = prev?.entries?.[it.playerId];
+  const p = it.rebase ? null : prev?.entries?.[it.playerId];
   const delta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
   return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - delta);
 }
 const itemUndone = (it, prev) => it.undone ?? autoUndone(it, prev);
 function enteredMidPeriod(it, prev) {
+  if (it.rebase) return false;
   if (prev) return !prev.entries?.[it.playerId];
   return autoWeeks(it, prev).suspect;
 }
 /** Semanas automáticas: intervalo completo para quien ya estaba; estimación por ataques para quien entra (o en la línea base). */
 function autoWeeks(it, prev) {
+  if (it.rebase) return { weeks: state.review.weekNo, suspect: false }; // base rehecha: toda la temporada
   const interval = defaultWeeks(state.review.weekNo, prev);
   const known = prev?.entries?.[it.playerId];
   if (known) return { weeks: interval, suspect: false };
@@ -378,13 +418,19 @@ function reviewIssues(it, prev) {
   for (const t of it.ocrIssues || []) iss.push(['warn', t]);
   if (!it.playerId) iss.push(['warn', 'Jugador nuevo']);
   else if (!it.exact) iss.push(['warn', `Parecido a ${playerMap()[it.playerId]?.name} (${Math.round(it.score * 100)}%)`]);
+  if (it.playerId && it.ambiguous) iss.push(['warn', `También se parece a ${it.ambiguous}: confirma el jugador`]);
+  if ([...(it.name || '')].length < 3) iss.push(['bad', 'Nombre muy corto: probablemente mal leído']);
+  else if (/\s|[^\p{L}\p{N}_\-.]/u.test(it.name)) iss.push(['warn', 'El nombre tiene espacios o símbolos: revisa la lectura']);
+  if (it.sameAs) iss.push(['warn', `Mismos números que ${it.sameAs}: ¿fila repetida o nombre cruzado? Compara con la miniatura`]);
+  if (it.maybe) iss.push(['warn', `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
   if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
   const p = prev?.entries?.[it.playerId];
-  if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
+  if (it.rebase) iss.push(['ok', `Su dato del ${prev?.date} estaba mal: esta carga es su nueva base (semanas 1 a ${state.review.weekNo})`]);
+  else if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
   const atkDelta = atkDeltaOf(it, prev);
   const poss = itemWeeks(it, prev) * state.review.perWeek;
   const aw = autoWeeks(it, prev);
-  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: entró a mitad de periodo, no hechos = 0 (ajusta "No hechos" si no es así)`]);
+  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: tiene ${atkDelta} ataques, menos de lo esperable. Si en la miniatura tiene más, el OCR perdió un dígito; si de verdad entró hace poco, no hechos = 0 (ajústalo si no)`]);
   else if (prev && !p) iss.push(['warn', `Entra en esta carga: no hechos = 0 por defecto`]);
   if (!it.playerId && /[0OIl|1]/.test(it.name)) iss.push(['warn', 'Revisa el nombre: el OCR confunde 0/O y 1/l/I']);
   if (atkDelta > poss) iss.push(['bad', `Más ataques (${atkDelta}) que fichas (${poss}): revisa la semana`]);
@@ -401,6 +447,17 @@ function renderReview() {
     .map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   const present = new Set(R.items.map(i => i.playerId).filter(Boolean));
   const missing = prev ? Object.keys(prev.entries).filter(pid => !present.has(pid)).map(pid => pm[pid]?.name || prev.entries[pid].name) : [];
+  // validaciones cruzadas entre filas
+  for (const it of R.items) { it.sameAs = null; it.maybe = null; }
+  for (const g of sameStatsGroups(R.items)) for (const it of g) it.sameAs = g.filter(x => x !== it).map(x => x.name).join(', ');
+  for (const it of R.items) if (!it.playerId && missing.length) {
+    const best = missing.map(n => [n, similarity(it.name, n)]).sort((a, b) => b[1] - a[1])[0];
+    if (best[1] >= 0.5) it.maybe = best[0];
+  }
+  const badPrev = prev ? R.items.filter(it => !it.rebase && prev.entries?.[it.playerId] && (atkDeltaOf(it, prev) > itemWeeks(it, prev) * R.perWeek || KEYS.some(k => (it[k] ?? 0) < (prev.entries[it.playerId][k] ?? 0)))) : [];
+  const fewAtk = R.items.filter(it => it.undone == null && autoWeeks(it, prev).suspect).length;
+  const newcomers = prev ? R.items.filter(it => !prev.entries?.[it.playerId]).length : 0;
+  const dateGap = prev ? weeksBetween(prev.date, R.date) : null;
   const rows = R.items.map((it, i) => {
     const iss = reviewIssues(it, prev);
     const p = prev?.entries?.[it.playerId];
@@ -414,7 +471,7 @@ function renderReview() {
       <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
       <td><input type="number" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" style="width:50px;${autoWeeks(it, prev).suspect && it.undone == null ? 'border-color:#d29922' : ''}" title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></td>
       ${KEYS.map(num).join('')}
-      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</td>
+      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}${p ? ` <button data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>` : ''}</td>
       <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
   }).join('');
   main().innerHTML = `<div class="card">
@@ -431,6 +488,11 @@ function renderReview() {
     </div>
     ${R.weekGuessed ? `<p class="muted">Semana estimada con el máximo de ataques de las capturas (${Math.max(0, ...R.items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)))} ÷ ${R.perWeek}). Corrígela si no es la semana real.</p>` : ''}
     ${R.weekNo - (prev?.weekNo ?? 0) < 1 ? `<p class="err-msg">La semana debe ser mayor que la del registro anterior (${prev?.weekNo}).</p>` : ''}
+    ${prev && dateGap != null && dateGap !== R.weekNo - (prev.weekNo ?? 0) ? `<p class="err-msg">Entre ${esc(prev.date)} y ${esc(R.date)} hay ${dateGap} semana(s), pero esta carga suma ${R.weekNo - (prev.weekNo ?? 0)}. Si te falta una semana de capturas, pon el número de semana real: el periodo cubrirá las semanas sin capturas y las fichas cuadrarán.</p>` : ''}
+    ${prev && R.weekNo - (prev.weekNo ?? 0) > 1 ? `<p class="badge warn">Esta carga cubre ${R.weekNo - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${R.weekNo}): fichas posibles ${R.perWeek} × ${R.weekNo - (prev.weekNo ?? 0)}.</p>` : ''}
+    ${R.items.length >= 6 && fewAtk >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${fewAtk} jugadores tienen muy pocos ataques para el periodo. Si en el juego tienen más, el OCR perdió dígitos o la captura no es de la pestaña Current Season (2 o 3 ataques es lo de una sola guerra): compara cada uno con su miniatura antes de guardar.</p>` : ''}
+    ${R.items.length >= 6 && newcomers >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${newcomers} filas no se reconocieron como jugadores del registro anterior. Puede que los nombres estén mal leídos: asígnalos en la columna "Jugador" para no crear jugadores duplicados.</p>` : ''}
+    ${badPrev.length ? `<p class="err-msg">${badPrev.length} jugador(es) no cuadran con el registro anterior (${esc(badPrev.slice(0, 8).map(i => i.name).join(', '))}). Si ese registro estaba mal leído, usa esta carga como su nueva base: el registro anterior no se borra. <button id="rebaseAll">Usar como base para esos ${badPrev.length}</button></p>` : ''}
     ${missing.length ? `<p class="badge warn">No aparecen en estas capturas y se marcarán como retirados: ${missing.map(esc).join(', ')}</p>` : ''}
   </div>
   <div class="card tablewrap"><table>
@@ -441,9 +503,14 @@ function renderReview() {
 
   main().onchange = e => {
     const t = e.target;
-    if (t.id === 'rDate') { R.date = t.value; return renderReview(); }
+    if (t.id === 'rDate') {
+      R.date = t.value;
+      const p = prevSnapForReview();
+      if (p && !R.weekManual && !R.newSeason) R.weekNo = nextWeekNo(p, R.date);
+      return renderReview();
+    }
     if (t.id === 'rSeason') { R.season = t.value.trim(); return renderReview(); }
-    if (t.id === 'rWeek') { R.weekNo = Math.max(1, +t.value | 0); R.weekGuessed = false; return renderReview(); }
+    if (t.id === 'rWeek') { R.weekNo = Math.max(1, +t.value | 0); R.weekGuessed = false; R.weekManual = true; return renderReview(); }
     if (t.dataset.i == null) return;
     const it = R.items[+t.dataset.i], k = t.dataset.k;
     if (k === 'name') it.name = t.value.trim();
@@ -452,6 +519,9 @@ function renderReview() {
     renderReview();
   };
   main().onclick = e => {
+    const rb = e.target.closest('[data-rebase]');
+    if (rb) { const it = R.items[+rb.dataset.rebase]; it.rebase = !it.rebase; it.undone = null; return renderReview(); }
+    if (e.target.id === 'rebaseAll') { for (const it of badPrev) { it.rebase = true; it.undone = null; } return renderReview(); }
     const d = e.target.closest('[data-del]');
     if (d) { R.items.splice(+d.dataset.del, 1); renderReview(); }
   };
@@ -469,6 +539,12 @@ async function saveReview() {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(R.date) || !R.season) { msg.innerHTML = '<span class="err-msg">Revisa fecha y temporada.</span>'; return; }
   const over = R.items.filter(it => atkDeltaOf(it, prev) > itemWeeks(it, prev) * R.perWeek);
   if (over.length) { msg.innerHTML = `<span class="err-msg">${esc(t('Hay jugadores con más ataques que fichas en el periodo: {n}. Corrige los números (o la semana) antes de guardar.', { n: over.map(i => i.name).join(', ') }))}</span>`; return; }
+  const drops = prev ? R.items.filter(it => { const p = !it.rebase && prev.entries?.[it.playerId]; return p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0)); }) : [];
+  if (drops.length && !confirm(t('{n} jugador(es) tienen números menores que en el registro anterior ({who}). Los acumulados de la temporada no pueden bajar: casi siempre es un error de lectura o de captura. ¿Guardar igual?', { n: drops.length, who: drops.slice(0, 8).map(i => i.name).join(', ') }))) return;
+  const noName = R.items.filter(it => !it.playerId && [...(it.name || '')].length < 2);
+  if (noName.length) { msg.innerHTML = `<span class="err-msg">${esc(t('Hay {n} fila(s) sin nombre: escríbelo o elige el jugador.', { n: noName.length }))}</span>`; return; }
+  const newKeys = R.items.filter(it => !it.playerId).map(it => normalizeName(it.name));
+  if (new Set(newKeys).size !== newKeys.length) { msg.innerHTML = `<span class="err-msg">${esc(t('Dos filas nuevas tienen el mismo nombre: se crearían jugadores duplicados.'))}</span>`; return; }
   const ids = R.items.map(i => i.playerId).filter(Boolean);
   if (new Set(ids).size !== ids.length) { msg.innerHTML = '<span class="err-msg">Hay dos filas asignadas al mismo jugador.</span>'; return; }
   if (state.snapshots.some(s => s.date === R.date) && !confirm(t('Ya existe un registro del {d}. ¿Reemplazarlo?', { d: R.date }))) return;
@@ -487,7 +563,7 @@ async function saveReview() {
         if (extra.length || it.name !== p.name)
           await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
       }
-      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])) };
+      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])), ...(it.rebase && prev?.entries?.[pid] ? { rebase: true } : {}) };
     }
     const snap = { date: R.date, season: R.season, weekNo: R.weekNo, possibleAttacks: R.perWeek * (R.weekNo - (prev?.weekNo ?? 0)), entries };
     await state.store.saveSnapshot(cid, snap);
@@ -522,7 +598,7 @@ function statsTable(rows, { flags = false, editWeeks = false, editStats = false 
       ${['ow', 'od', 'ol'].map(k => `<td>${statCell(r, k, editStats)}</td>`).join('')}<td>${editWeeks ? `<input type="number" min="0" max="99" data-upid="${esc(r.pid)}" value="${r.undone}" style="width:48px" title="No hechos (editable)">` : r.undone}</td>${['dw', 'dd', 'dl'].map(k => `<td>${statCell(r, k, editStats)}</td>`).join('')}
       <td style="${heat(r.atkWr)}">${pct(r.atkWr)}</td><td style="${heat(r.defWr)}">${pct(r.defWr)}</td><td>${r.atk}</td>
       <td style="${heat(r.participation)}">${pct(r.participation)}</td>
-      ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : 'warn'}">${f === 'baja' ? 'Número bajó' : 'Nuevo'}</span>`).join('')}</td>` : ''}
+      ${flags ? `<td class="l">${(r.flags || []).map(f => `<span class="badge ${f === 'baja' ? 'bad' : f === 'rebase' ? 'ok' : 'warn'}" ${f === 'rebase' ? 'title="Su registro anterior estaba mal leído: esta carga es su acumulado de toda la temporada"' : ''}>${f === 'baja' ? 'Número bajó' : f === 'rebase' ? 'Base corregida' : 'Nuevo'}</span>`).join('')}</td>` : ''}
     </tr>`).join('')}</tbody></table></div>`;
 }
 const statCell = (r, k, edit) => edit && !r.retired
@@ -638,7 +714,9 @@ function renderWeeks() {
   const rows = weekTable(state.snapshots, snap, playerMap(), perWeek());
   main().innerHTML = `<div class="card row">
       <label class="f">Semana<select id="week">${[...state.snapshots].reverse().map(s => `<option value="${esc(s.date)}" ${s.date === weekSel ? 'selected' : ''}>${esc(s.date)} · ${esc(s.season)}${s.weekNo ? ' · sem. ' + s.weekNo : ''}</option>`).join('')}</select></label>
-      <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}` : `Línea base: acumulado de las semanas 1 a ${snap.weekNo ?? '?'} (no es una semana suelta)`}</span>
+      ${canEdit() ? `<label class="f">N° de semana<input type="number" id="wkNo" min="1" max="60" value="${snap.weekNo ?? 1}" style="width:70px" title="Corrige el número de semana de este registro (recalcula fichas y no hechos)"></label>` : ''}
+      <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}${(snap.weekNo ?? 0) - (prev.weekNo ?? 0) > 1 ? ` · cubre ${(snap.weekNo ?? 0) - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${snap.weekNo}), no hay registro de las intermedias` : ''}` : `Línea base: acumulado de las semanas 1 a ${snap.weekNo ?? '?'} (no es una semana suelta)`}</span>
+      <span id="wkMsg"></span>
       <span class="spacer"></span><button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
     ${worstCard(rows, 'El más malo de la semana')}
     <div class="card">${canEdit() ? '<p class="muted">Puedes corregir los <b>No hechos</b> y los <b>W / D / L</b> de cada jugador en este registro (por ejemplo, un número mal leído por el OCR o jugadores que entraron a mitad de temporada); se guarda al instante y recalcula winrate y participación.</p>' : ''}${statsTable(rows, { flags: true, editWeeks: canEdit(), editStats: canEdit() })}</div>`;
@@ -649,11 +727,12 @@ function renderWeeks() {
     await state.store.deleteSnapshot(state.clan.id, weekSel); await reloadData(); weekSel = null; renderWeeks();
   };
   main().onchange = async e => {
+    if (e.target.id === 'wkNo') return changeWeekNo(snap, prev, +e.target.value | 0);
     const ds = e.target.dataset || {};
     const pid = ds.upid || ds.spid; if (!pid || !snap.entries[pid]) return;
     const n = Math.max(0, parseInt(e.target.value, 10) || 0);
     // los registros guardan acumulados: el valor de la semana se suma al del registro anterior
-    const patch = ds.upid ? { undone: n } : KEYS.includes(ds.k) ? { [ds.k]: (prev?.entries?.[pid]?.[ds.k] ?? 0) + n } : null;
+    const patch = ds.upid ? { undone: n } : KEYS.includes(ds.k) ? { [ds.k]: (snap.entries[pid].rebase ? 0 : (prev?.entries?.[pid]?.[ds.k] ?? 0)) + n } : null;
     if (!patch) return;
     const entries = { ...snap.entries, [pid]: { ...snap.entries[pid], ...patch } };
     const upd = { date: snap.date, season: snap.season, weekNo: snap.weekNo ?? 1, possibleAttacks: snap.possibleAttacks, entries };
@@ -661,6 +740,18 @@ function renderWeeks() {
     await reloadData(); renderWeeks();
   };
   bindSort(renderWeeks);
+}
+
+/** Cambia el número de semana de un registro y recalcula ese registro y el siguiente de la temporada. */
+async function changeWeekNo(snap, prev, n) {
+  const next = sortSnapshots(state.snapshots).find(x => x.season === snap.season && x.date > snap.date);
+  const lo = (prev?.weekNo ?? 0) + 1, hi = next ? (next.weekNo ?? 61) - 1 : 60;
+  if (!(n >= lo && n <= hi)) { $('#wkMsg').innerHTML = `<span class="err-msg">${esc(t('La semana debe estar entre {a} y {b}.', { a: lo, b: hi }))}</span>`; return; }
+  if (n === snap.weekNo) return;
+  const upd = reweekSnapshot(snap, prev, n, perWeek());
+  await state.store.saveSnapshot(state.clan.id, upd);
+  if (next) await state.store.saveSnapshot(state.clan.id, reweekSnapshot(next, upd, next.weekNo ?? n + 1, perWeek(), snap.weekNo));
+  await reloadData(); renderWeeks();
 }
 
 // ---------- Jugadores ----------
