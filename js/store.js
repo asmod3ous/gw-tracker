@@ -14,6 +14,10 @@
 //   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, nick, joinedAt}  (sin datos personales)
 //   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
 //   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
+//   clans/{clanId}/gwars/{gid}            -> {enemy, number, createdBy, createdAt}   GW contra un clan (info enemiga)
+//   clans/{clanId}/gwars/{gid}/zones/{1|2|3}         -> {image (JPEG data URL), towers:[{id,name,x,y}], updatedBy, updatedAt}
+//   clans/{clanId}/gwars/{gid}/reports/{rid}         -> {zone, towerId, name, read[], notes, createdBy, nick, createdAt}
+//   clans/{clanId}/gwars/{gid}/reportImages/{rid}    -> {image, createdBy}   captura del duelo (aparte: se carga al abrirla)
 import { firebaseConfig } from './firebase-config.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/11.0.2';
@@ -99,6 +103,25 @@ class LocalStore {
   async listPublicClans() { return Object.entries(this.db.clans).map(([id, c]) => ({ id, ...(c.public || {}) })).filter(c => c.name); }
   async publishClan(id, data) { this.db.clans[id].public = data; this._save(); }
   async unpublishClan(id) { delete this.db.clans[id].public; this._save(); }
+  // --- info enemiga (GW: mapa de 3 zonas, torres y capturas de duelos) ---
+  _gw(id, gid) { const c = this.db.clans[id]; c.gwars ||= {}; return gid ? c.gwars[gid] : c.gwars; }
+  _saveSafe() { try { this._save(); } catch (e) { throw new Error('El navegador no tiene espacio para guardar más capturas en modo local.'); } }
+  async listGwars(id) { return Object.entries(this._gw(id)).map(([gid, g]) => ({ id: gid, enemy: g.enemy, number: g.number, createdAt: g.createdAt })); }
+  async saveGwar(id, g) {
+    const gid = g.id || rid(); const cur = this._gw(id)[gid] || { zones: {}, reports: {}, images: {}, createdAt: Date.now() };
+    this._gw(id)[gid] = { ...cur, enemy: g.enemy, number: g.number }; this._saveSafe(); return gid;
+  }
+  async deleteGwar(id, gid) { delete this._gw(id)[gid]; this._save(); }
+  async getZones(id, gid) { return structuredClone(this._gw(id, gid)?.zones || {}); }
+  async saveZone(id, gid, z, data) { this._gw(id, gid).zones[z] = { image: data.image, towers: data.towers }; this._saveSafe(); }
+  async listReports(id, gid) { return Object.entries(this._gw(id, gid)?.reports || {}).map(([r, x]) => ({ id: r, ...x })); }
+  async addReport(id, gid, rep, image) {
+    const g = this._gw(id, gid), r = rid();
+    g.reports[r] = { ...rep, createdBy: 'local', nick: 'local', createdAt: Date.now() }; g.images[r] = image; this._saveSafe(); return r;
+  }
+  async updateReport(id, gid, r, data) { Object.assign(this._gw(id, gid).reports[r], data); this._save(); }
+  async getReportImage(id, gid, r) { return this._gw(id, gid)?.images?.[r] || null; }
+  async deleteReport(id, gid, r) { const g = this._gw(id, gid); delete g.reports[r]; delete g.images[r]; this._save(); }
 }
 
 export class FirebaseStore {
@@ -259,6 +282,8 @@ export class FirebaseStore {
     const admin = (await this.globalRole()).admin;
     const [players, snaps, members] = await Promise.all(['players', 'snapshots', 'members'].map(k => getDocs(this._c('clans', id, k))));
     await this._deleteRefs([...players.docs, ...snaps.docs].map(d => d.ref));
+    const gw = await getDocs(this._c('clans', id, 'gwars')).catch(() => null);
+    for (const g of gw?.docs || []) await this.deleteGwar(id, g.id).catch(e => console.warn('deleteClan gwars:', e.code || e.message));
     const others = members.docs.filter(d => d.id !== this.uid);
     if (admin) await this._deleteRefs(others.map(d => this._d('users', d.id, 'clans', id))).catch(e => console.warn('deleteClan índices:', e));
     await this._deleteRefs(others.map(d => d.ref));
@@ -376,6 +401,60 @@ export class FirebaseStore {
     return setDoc(this._d('clans', id, 'snapshots', snap.date), { ...snap, createdBy: this.uid, updatedAt: serverTimestamp() });
   }
   deleteSnapshot(id, date) { return this.F.deleteDoc(this._d('clans', id, 'snapshots', date)); }
+
+  // --- info enemiga: clans/{id}/gwars/{gid} + zones/{1|2|3} + reports/{rid} + reportImages/{rid} ---
+  _ms(v) { return v?.toMillis ? v.toMillis() : v || 0; }
+  async listGwars(id) {
+    const s = await this.F.getDocs(this._c('clans', id, 'gwars'));
+    return s.docs.map(d => ({ id: d.id, enemy: d.data().enemy, number: d.data().number, createdAt: this._ms(d.data().createdAt) }));
+  }
+  async saveGwar(id, g) {
+    const { setDoc, doc, serverTimestamp } = this.F;
+    const ref = g.id ? this._d('clans', id, 'gwars', g.id) : doc(this._c('clans', id, 'gwars'));
+    const data = { enemy: g.enemy, number: g.number };
+    if (!g.id) Object.assign(data, { createdBy: this.uid, createdAt: serverTimestamp() });
+    await setDoc(ref, data, { merge: true });
+    return ref.id;
+  }
+  async deleteGwar(id, gid) {
+    const { getDocs, deleteDoc } = this.F;
+    const subs = await Promise.all(['zones', 'reports', 'reportImages'].map(k => getDocs(this._c('clans', id, 'gwars', gid, k))));
+    // de a pocos: cada documento puede pesar cerca de 1 MB
+    for (const s of subs) for (const d of s.docs) await deleteDoc(d.ref);
+    await deleteDoc(this._d('clans', id, 'gwars', gid));
+  }
+  async getZones(id, gid) {
+    const s = await this.F.getDocs(this._c('clans', id, 'gwars', gid, 'zones'));
+    return Object.fromEntries(s.docs.map(d => [d.id, { image: d.data().image, towers: d.data().towers || [] }]));
+  }
+  saveZone(id, gid, z, data) {
+    const { setDoc, serverTimestamp } = this.F;
+    return setDoc(this._d('clans', id, 'gwars', gid, 'zones', String(z)), { image: data.image, towers: data.towers, updatedBy: this.uid, updatedAt: serverTimestamp() });
+  }
+  async listReports(id, gid) {
+    const s = await this.F.getDocs(this._c('clans', id, 'gwars', gid, 'reports'));
+    return s.docs.map(d => ({ id: d.id, ...d.data(), createdAt: this._ms(d.data().createdAt) }));
+  }
+  async addReport(id, gid, rep, image) {
+    const { writeBatch, doc, serverTimestamp } = this.F;
+    const ref = doc(this._c('clans', id, 'gwars', gid, 'reports'));
+    const b = writeBatch(this.db);
+    b.set(ref, { zone: rep.zone, towerId: rep.towerId, name: rep.name, read: rep.read || [], notes: rep.notes || '', createdBy: this.uid, nick: this.nick || '', createdAt: serverTimestamp() });
+    b.set(this._d('clans', id, 'gwars', gid, 'reportImages', ref.id), { image, createdBy: this.uid });
+    await b.commit();
+    return ref.id;
+  }
+  updateReport(id, gid, r, data) { return this.F.updateDoc(this._d('clans', id, 'gwars', gid, 'reports', r), data); }
+  async getReportImage(id, gid, r) {
+    const d = await this.F.getDoc(this._d('clans', id, 'gwars', gid, 'reportImages', r));
+    return d.exists() ? d.data().image : null;
+  }
+  async deleteReport(id, gid, r) {
+    const b = this.F.writeBatch(this.db);
+    b.delete(this._d('clans', id, 'gwars', gid, 'reportImages', r));
+    b.delete(this._d('clans', id, 'gwars', gid, 'reports', r));
+    await b.commit();
+  }
 
   // --- comunidades ---
   /** Comunidades que el usuario administra (el super admin ve todas). */
