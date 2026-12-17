@@ -247,6 +247,60 @@ service cloud.firestore {
           && request.resource.data.createdBy == request.auth.uid;
         allow delete: if isOwner(clanId) || isAdmin();
       }
+
+      // Info enemiga: una GW contra un clan rival, el mapa de sus 3 zonas y las capturas de duelos.
+      // Dueños/editores crean la GW y suben los mapas; cualquier miembro (también lector) sube duelos.
+      match /gwars/{gid} {
+        allow read: if canRead(clanId);
+        allow create: if canEdit(clanId)
+          && request.resource.data.keys().hasOnly(['enemy', 'number', 'createdBy', 'createdAt'])
+          && str(request.resource.data.enemy, 40)
+          && request.resource.data.number is int && request.resource.data.number >= 1 && request.resource.data.number <= 9999
+          && request.resource.data.createdBy == request.auth.uid;
+        allow update: if canEdit(clanId) && onlyChanged(['enemy', 'number'])
+          && str(request.resource.data.enemy, 40)
+          && request.resource.data.number is int && request.resource.data.number >= 1 && request.resource.data.number <= 9999;
+        allow delete: if isOwner(clanId) || isAdmin();
+
+        match /zones/{zone} {
+          allow read: if canRead(clanId);
+          allow create, update: if canEdit(clanId)
+            && zone in ['1', '2', '3']
+            && request.resource.data.keys().hasOnly(['image', 'towers', 'updatedBy', 'updatedAt'])
+            && request.resource.data.image is string && request.resource.data.image.size() <= 900000
+            && request.resource.data.towers is list && request.resource.data.towers.size() <= 20
+            && request.resource.data.updatedBy == request.auth.uid;
+          allow delete: if isOwner(clanId) || isAdmin();
+        }
+        match /reports/{rid} {
+          allow read: if canRead(clanId);
+          allow create: if isMember(clanId)
+            && request.resource.data.keys().hasOnly(['zone', 'towerId', 'name', 'read', 'notes', 'createdBy', 'nick', 'createdAt'])
+            && request.resource.data.zone in ['', '1', '2', '3']
+            && request.resource.data.towerId is string && request.resource.data.towerId.size() <= 20
+            && request.resource.data.name is string && request.resource.data.name.size() <= 40
+            && request.resource.data.read is list && request.resource.data.read.size() <= 4
+            && request.resource.data.notes is string && request.resource.data.notes.size() <= 300
+            && request.resource.data.createdBy == request.auth.uid;
+          // mover a otra torre o editar notas: quien la subió o dueño/editor
+          allow update: if (canEdit(clanId) || (isMember(clanId) && resource.data.createdBy == request.auth.uid))
+            && onlyChanged(['zone', 'towerId', 'name', 'notes'])
+            && request.resource.data.zone in ['', '1', '2', '3']
+            && request.resource.data.towerId is string && request.resource.data.towerId.size() <= 20
+            && request.resource.data.name is string && request.resource.data.name.size() <= 40
+            && request.resource.data.notes is string && request.resource.data.notes.size() <= 300;
+          allow delete: if canEdit(clanId) || isAdmin() || (isMember(clanId) && resource.data.createdBy == request.auth.uid);
+        }
+        match /reportImages/{rid} {
+          allow read: if canRead(clanId);
+          allow create: if isMember(clanId)
+            && request.resource.data.keys().hasOnly(['image', 'createdBy'])
+            && request.resource.data.image is string && request.resource.data.image.size() <= 900000
+            && request.resource.data.createdBy == request.auth.uid;
+          allow update: if false;
+          allow delete: if canEdit(clanId) || isAdmin() || (isMember(clanId) && resource.data.createdBy == request.auth.uid);
+        }
+      }
     }
   }
 }

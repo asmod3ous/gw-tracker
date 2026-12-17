@@ -2,7 +2,7 @@ import { w, doc, sleep, errors } from './harness.mjs';
 const txt = () => doc.body.textContent.replace(/\s+/g,' ');
 const ok = (n, c) => console.log(c ? 'ok  ' : 'FAIL', n);
 ok('arranca en Temporada (dashboard)', doc.querySelector('#tabs .active').dataset.tab === 'season' && /(MVP de la temporada|Season MVP)/.test(txt()));
-ok('pestañas en orden, Cargar capturas última', [...doc.querySelectorAll('#tabs button')].map(b=>b.dataset.tab).join() === 'season,weeks,players,clan,admin,upload');
+ok('pestañas en orden, Cargar capturas última', [...doc.querySelectorAll('#tabs button')].map(b=>b.dataset.tab).join() === 'season,weeks,players,clan,intel,community,admin,upload');
 ok('Tesseract no cargado al inicio', ![...doc.scripts].some(s => /tesseract/i.test(s.src)) && !w.Tesseract);
 // cambiar a inglés
 const sel = doc.querySelector('#lang'); sel.value = 'en'; sel.dispatchEvent(new w.Event('change')); await sleep(200);

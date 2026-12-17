@@ -2,6 +2,7 @@ import { createStore, clanKey } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity, minScore } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
+import { renderIntel } from './intel.js';
 import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups } from './stats.js';
 
@@ -212,7 +213,11 @@ const playerMap = () => Object.fromEntries(state.players.map(p => [p.id, p]));
 const latestSnap = () => state.snapshots[state.snapshots.length - 1] || null;
 
 function render() {
-  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan, community: renderCommunity, admin: renderAdmin })[state.tab]();
+  ({ upload: renderUpload, season: renderSeason, weeks: renderWeeks, players: renderPlayers, clan: renderClan, community: renderCommunity, admin: renderAdmin, intel: renderIntelTab })[state.tab]();
+}
+function renderIntelTab() {
+  return renderIntel({ main, state, store: state.store, clan: state.clan, canEdit, isOwner, uid: () => state.user?.uid || 'local' })
+    .catch(e => { console.error(e); main().innerHTML = `<div class="card err-msg">${esc(e.message)}</div>`; });
 }
 
 // ---------- Cargar capturas ----------

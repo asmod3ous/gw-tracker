@@ -68,3 +68,28 @@ ol.top { margin:0; padding-left:22px; }
 ol.top li { padding:3px 0; }
 ol.top li span { display:inline-block; min-width:110px; }
 .formula { font-size:12px; margin:0 0 16px; }
+
+/* Info enemiga */
+.zones { align-items:start; }
+.zones .card { margin-bottom:0; }
+.mapwrap { position:relative; margin:8px 0; line-height:0; }
+.mapwrap[data-map] { cursor:crosshair; }
+.mapwrap img { width:100%; border-radius:8px; display:block; }
+.mk { position:absolute; transform:translate(-50%,-50%); min-width:22px; height:22px; padding:0 4px; border-radius:11px; font:600 12px/22px system-ui, sans-serif; text-align:center; color:#fff; background:var(--accent); border:2px solid #fff; box-shadow:0 1px 4px rgba(0,0,0,.6); cursor:pointer; }
+.mk.has { background:var(--ok); }
+.mk.none { background:#5b6478; }
+.mk.sh { border-color:#f0c96a; }
+.towers { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:6px; }
+.tw .mk-n { min-width:22px; text-align:center; color:var(--muted); }
+.tw input { width:140px; }
+input.dubious { border-color:var(--warn); }
+.pend { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
+.pend .mapwrap { max-width:900px; }
+.tw-list td { white-space:normal; }
+.rep { display:flex; gap:10px; align-items:flex-start; padding:6px 0; border-top:1px solid var(--line); }
+.rep img.thumb { height:72px; cursor:zoom-in; }
+img.thumb[data-zoom] { cursor:zoom-in; }
+.small { font-size:12px; }
+.lightbox { position:fixed; inset:0; background:rgba(0,0,0,.85); display:flex; align-items:center; justify-content:center; z-index:50; cursor:zoom-out; padding:16px; }
+.lightbox img { max-width:100%; max-height:100%; border-radius:6px; }
+#iDrop { display:block; margin-top:8px; }

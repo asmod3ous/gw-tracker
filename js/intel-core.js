@@ -1,0 +1,263 @@
+// Núcleo (sin DOM) de la sección "Info enemiga": ubica las torres en una captura del mapa de Guild War
+// y aísla el texto blanco de los nombres para el OCR. Trabaja sobre píxeles RGBA/RGB crudos,
+// así lo usan igual el navegador (canvas.getImageData) y las pruebas en Node (sharp.raw()).
+import { similarity, minScore } from './match.js';
+
+/**
+ * Busca los íconos de torre del mapa: el anillo verde que acompaña a cada defensor.
+ * Devuelve [{x, y, d}] (centro y diámetro en píxeles de la imagen), de arriba abajo e izquierda a derecha.
+ * @param {Uint8Array|Uint8ClampedArray} px  píxeles
+ * @param {number} W @param {number} H @param {number} C canales (3 o 4)
+ */
+export function findTowerRings(px, W, H, C = 4) {
+  const m = new Uint8Array(W * H);
+  for (let j = 0, i = 0; j < W * H; j++, i += C) {
+    const r = px[i], g = px[i + 1], b = px[i + 2];
+    m[j] = g > 110 && g - r > 35 && g - b > 60 ? 1 : 0;
+  }
+  const seen = new Uint8Array(W * H), out = [];
+  const stack = new Int32Array(W * H);
+  for (let s = 0; s < W * H; s++) {
+    if (!m[s] || seen[s]) continue;
+    let sp = 0, n = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+    stack[sp++] = s; seen[s] = 1;
+    while (sp) {
+      const p = stack[--sp], x = p % W, y = (p / W) | 0; n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && m[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+      if (x < W - 1 && m[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+      if (y > 0 && m[p - W] && !seen[p - W]) { seen[p - W] = 1; stack[sp++] = p - W; }
+      if (y < H - 1 && m[p + W] && !seen[p + W]) { seen[p + W] = 1; stack[sp++] = p + W; }
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, fill = n / (w * h);
+    // anillo: casi cuadrado, ~3% del ancho de la captura y hueco por dentro (poco relleno)
+    if (w >= W * 0.018 && w <= W * 0.06 && Math.abs(w - h) <= Math.max(w, h) * 0.2 && fill > 0.06 && fill < 0.35)
+      out.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, d: (w + h) / 2 });
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/**
+ * Zona de la captura según la barra de 3 segmentos de abajo a la derecha (el segmento claro es la zona visible).
+ * Devuelve '1', '2', '3' o null si no se ve la barra.
+ */
+export function detectZone(px, W, H, C = 4) {
+  const x0 = Math.round(W * 0.795), x1 = Math.round(W * 0.98), y0 = Math.round(H * 0.92), y1 = Math.round(H * 0.955);
+  let n = 0, sx = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * W + x) * C, r = px[i], g = px[i + 1], b = px[i + 2];
+    if (Math.min(r, g, b) > 195 && Math.max(r, g, b) - Math.min(r, g, b) < 30) { n++; sx += x; }
+  }
+  const area = (x1 - x0) * (y1 - y0);
+  if (n < area * 0.08 || n > area * 0.6) return null; // sin barra (o todo blanco: nieve)
+  const rel = (sx / n - x0) / (x1 - x0);
+  return String(Math.min(3, Math.max(1, Math.floor(rel * 3) + 1)));
+}
+
+/** El bastión (stronghold, con candado) está siempre al centro del mapa; no lleva anillo verde. */
+export const STRONGHOLD = { x: 0.5385, y: 0.508 };
+
+/** Recuadro donde va el nombre del defensor: debajo y a la izquierda del anillo (centrado bajo el retrato). */
+export function nameBoxForRing(r) {
+  const w = r.d * 5, h = r.d * 0.9;
+  return { x: r.x - 0.7 * r.d - w / 2, y: r.y + 0.8 * r.d - h / 2, w, h, th: r.d * 0.4 };
+}
+
+/**
+ * Máscara de texto blanco (1 = tinta). Con `outline` exige un píxel oscuro cerca (el borde negro de las letras),
+ * para separar los nombres de la nieve del mapa, que también es blanca.
+ */
+export function whiteMask(px, W, H, C = 4, { minLum = 195, maxSat = 45, outline = 0, darkLum = 110 } = {}) {
+  const mask = new Uint8Array(W * H);
+  let near = null;
+  if (outline > 0) {
+    const dark = new Uint8Array(W * H);
+    for (let j = 0, i = 0; j < W * H; j++, i += C) dark[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2] < darkLum ? 1 : 0;
+    near = dilate(dark, W, H, outline);
+  }
+  for (let j = 0, i = 0; j < W * H; j++, i += C) {
+    const r = px[i], g = px[i + 1], b = px[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b, sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (lum > minLum && sat < maxSat && (!near || near[j])) mask[j] = 1;
+  }
+  return mask;
+}
+
+function dilate(m, W, H, R) {
+  const t = new Uint8Array(W * H), o = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    let last = -1e9;
+    for (let x = 0; x < W; x++) { if (m[y * W + x]) last = x; if (x - last <= R) t[y * W + x] = 1; }
+    last = 1e9;
+    for (let x = W - 1; x >= 0; x--) { if (m[y * W + x]) last = x; if (last - x <= R) t[y * W + x] = 1; }
+  }
+  for (let x = 0; x < W; x++) {
+    let last = -1e9;
+    for (let y = 0; y < H; y++) { if (t[y * W + x]) last = y; if (y - last <= R) o[y * W + x] = 1; }
+    last = 1e9;
+    for (let y = H - 1; y >= 0; y--) { if (t[y * W + x]) last = y; if (last - y <= R) o[y * W + x] = 1; }
+  }
+  return o;
+}
+
+function components(mask, W, H) {
+  const lab = new Int32Array(W * H), comps = [], stack = new Int32Array(W * H);
+  for (let s = 0; s < W * H; s++) {
+    if (!mask[s] || lab[s]) continue;
+    const c = { x0: W, y0: H, x1: 0, y1: 0, px: [] }, id = comps.length + 1;
+    let sp = 0; stack[sp++] = s; lab[s] = id;
+    while (sp) {
+      const p = stack[--sp], x = p % W, y = (p / W) | 0; c.px.push(p);
+      if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+      if (x > 0 && mask[p - 1] && !lab[p - 1]) { lab[p - 1] = id; stack[sp++] = p - 1; }
+      if (x < W - 1 && mask[p + 1] && !lab[p + 1]) { lab[p + 1] = id; stack[sp++] = p + 1; }
+      if (y > 0 && mask[p - W] && !lab[p - W]) { lab[p - W] = id; stack[sp++] = p - W; }
+      if (y < H - 1 && mask[p + W] && !lab[p + W]) { lab[p + W] = id; stack[sp++] = p + W; }
+    }
+    comps.push(c);
+  }
+  return comps;
+}
+
+/**
+ * Se queda con la palabra (grupo de letras de altura ~th, separadas por poco) más cercana a `cx`
+ * en la franja central; borra el resto (bordes del retrato, nieve, íconos).
+ * Devuelve {mask, box} o null si no hay letras.
+ */
+export function textCluster(mask, W, H, th, cx = W / 2) {
+  const comps = components(mask, W, H);
+  const letters = comps.filter(c => {
+    const h = c.y1 - c.y0 + 1, w = c.x1 - c.x0 + 1;
+    return h >= th * 0.3 && h <= th * 1.4 && w <= th * 1.6 && Math.abs((c.y0 + c.y1) / 2 - H / 2) < th * 0.7;
+  }).sort((a, b) => a.x0 - b.x0);
+  if (!letters.length) return null;
+  const mid = c => (c.x0 + c.x1) / 2;
+  const seed = letters.reduce((b, c) => Math.abs(mid(c) - cx) < Math.abs(mid(b) - cx) ? c : b);
+  const gap = th * 0.55, grp = [seed];
+  let i = letters.indexOf(seed), x1 = seed.x1, x0 = seed.x0;
+  for (let j = i + 1; j < letters.length && letters[j].x0 - x1 < gap; j++) { grp.push(letters[j]); x1 = Math.max(x1, letters[j].x1); }
+  for (let j = i - 1; j >= 0 && x0 - letters[j].x1 < gap; j--) { grp.push(letters[j]); x0 = Math.min(x0, letters[j].x0); }
+  const box = { x0, x1, y0: Math.min(...grp.map(c => c.y0)), y1: Math.max(...grp.map(c => c.y1)) };
+  const out = new Uint8Array(W * H);
+  // incluye acentos, puntos de la i y signos pequeños que caen dentro de la palabra
+  for (const c of comps) if (c.x0 >= box.x0 - 2 && c.x1 <= box.x1 + 2 && c.y0 >= box.y0 - th * 0.4 && c.y1 <= box.y1 + th * 0.2) for (const p of c.px) out[p] = 1;
+  return { mask: out, box };
+}
+
+/** Máscara -> píxeles RGBA (tinta negra sobre blanco), con margen, lista para el OCR. */
+export function maskToRgba(mask, W, H, pad = 16) {
+  const w = W + pad * 2, h = H + pad * 2, o = new Uint8ClampedArray(w * h * 4).fill(255);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x]) {
+    const i = ((y + pad) * w + x + pad) * 4; o[i] = o[i + 1] = o[i + 2] = 0;
+  }
+  return { data: o, width: w, height: h };
+}
+
+/** Limpia el texto que devuelve el OCR para un nombre de jugador (sin espacios ni signos sueltos en los bordes). */
+export function cleanName(s) {
+  const parts = String(s || '').replace(/[\s\u3000]+/g, '').split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+  // el nombre es el trozo más largo; lo demás suelen ser bordes de íconos leídos como signos
+  let best = parts.reduce((a, b) => b.length > a.length ? b : a, '');
+  best = best.replace(/(?<=[A-Za-z0-9])[一ー]+$/u, ''); // raya del borde leída como 一 tras un nombre latino
+  return best.slice(0, 24);
+}
+
+/** Línea "S.Rank.20" de la pantalla del duelo (el nombre del jugador está justo encima). */
+export const DUEL_RANK_RE = /S\s*[.,]?\s*R\s*a\s*n\s*k/i;
+
+/**
+ * Empareja los nombres leídos en un duelo con las torres de la GW.
+ * @param {string[]} names  nombres leídos (normalmente 2: atacante y defensor)
+ * @param {{zone:string, towers:{id:string,name:string}[]}[]} zones
+ * @returns {{zone:string, towerId:string, name:string, score:number, read:string}|null}
+ */
+export function matchTower(names, zones) {
+  let best = null;
+  for (const read of names) {
+    if (!read) continue;
+    for (const z of zones) for (const t of z.towers || []) {
+      if (!t.name) continue;
+      const s = similarity(read, t.name);
+      if (s >= minScore(t.name) && (!best || s > best.score)) best = { zone: z.zone, towerId: t.id, name: t.name, score: s, read };
+    }
+  }
+  return best;
+}
+
+/**
+ * "Entorno" que da el navegador o la prueba:
+ *   pixels(sx, sy, sw, sh, scale) -> {data, width, height, channels}   recorte escalado de la captura
+ *   recognize(img, mode)          -> {text, confidence, lines?}         OCR de una imagen RGBA {data,width,height}
+ *                                     mode 'line' (una línea) o 'sparse' (texto suelto, devuelve lines con bbox)
+ *   width, height                                                       tamaño de la captura
+ */
+async function readWord(env, box, { outline = true, th = box.th } = {}) {
+  let best = { text: '', confidence: 0 };
+  // dos tamaños de letra: el OCR de CJK falla a veces con un tamaño y acierta con el otro
+  for (const size of [40, 28]) {
+    const k = size / th;
+    const img = await env.pixels(box.x, box.y, box.w, box.h, k);
+    const W = img.width, H = img.height;
+    const mask = whiteMask(img.data, W, H, img.channels, outline ? { outline: Math.max(1, Math.round(size * 0.12)) } : { minLum: 170, maxSat: 50 });
+    const cl = textCluster(mask, W, H, size);
+    if (!cl) continue;
+    const r = await env.recognize(maskToRgba(cl.mask, W, H), 'line');
+    const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
+    if (text && confidence > best.confidence) best = { text, confidence };
+    if (best.confidence >= 75) break;
+  }
+  return best;
+}
+
+/**
+ * Lee una captura del mapa de una zona: torres (anillo verde) y el nombre de cada defensor.
+ * Devuelve {towers:[{x, y, name, conf, stronghold?}], zone:'1'|'2'|'3'|null} con x/y relativos (0..1) al tamaño de la captura.
+ */
+export async function readMapCore(env, onStatus = () => {}) {
+  const full = await env.pixels(0, 0, env.width, env.height, 1);
+  const rings = findTowerRings(full.data, full.width, full.height, full.channels);
+  const zone = detectZone(full.data, full.width, full.height, full.channels);
+  const d = rings.length ? rings.map(r => r.d).sort((a, b) => a - b)[rings.length >> 1] : env.width * 0.025;
+  const sh = { x: STRONGHOLD.x * env.width, y: STRONGHOLD.y * env.height, d, stronghold: true };
+  if (!rings.some(r => Math.hypot(r.x - sh.x, r.y - sh.y) < d * 1.5)) rings.unshift(sh);
+  const towers = [];
+  for (let i = 0; i < rings.length; i++) {
+    onStatus(`Torre ${i + 1}/${rings.length}…`);
+    const r = rings[i];
+    const b = nameBoxForRing(r);
+    const w = await readWord(env, b);
+    // el marcador va sobre el retrato (a la izquierda del anillo)
+    towers.push({ x: +((r.x - 0.6 * r.d) / env.width).toFixed(4), y: +(r.y / env.height).toFixed(4), name: w.text, conf: w.confidence, ...(r.stronghold ? { stronghold: true } : {}) });
+  }
+  return { towers, zone };
+}
+
+/**
+ * Lee los dos nombres de la pantalla de un duelo (VS): están justo encima de cada "S.Rank".
+ * Devuelve {names:[izquierda, derecha]} (cualquiera puede venir vacío).
+ */
+export async function readDuelCore(env, onStatus = () => {}) {
+  onStatus('Buscando nombres…');
+  const W = env.width, H = env.height, bandH = H * 0.12, S = Math.max(1, 1400 / W);
+  const band = await env.pixels(0, 0, W, bandH, S);
+  const r = await env.recognize({ data: grayInvert(band), width: band.width, height: band.height }, 'sparse');
+  const ranks = (r.lines || []).filter(l => DUEL_RANK_RE.test(l.text)).map(l => ({ x0: l.bbox.x0 / S, x1: l.bbox.x1 / S, y0: l.bbox.y0 / S, y1: l.bbox.y1 / S }));
+  const boxes = [];
+  for (const side of ['L', 'R']) {
+    const rk = ranks.filter(b => side === 'L' ? (b.x0 + b.x1) / 2 < W / 2 : (b.x0 + b.x1) / 2 >= W / 2)[0];
+    if (rk) { const h = rk.y1 - rk.y0; boxes.push({ x: rk.x0 - h * 2, y: rk.y0 - h * 1.3, w: rk.x1 - rk.x0 + h * 4, h: h * 1.25, th: h * 0.8 }); }
+    else boxes.push(side === 'L' ? { x: W * 0.28, y: H * 0.03, w: W * 0.16, h: H * 0.05, th: H * 0.025 } : { x: W * 0.56, y: H * 0.03, w: W * 0.16, h: H * 0.05, th: H * 0.025 });
+  }
+  const names = [];
+  for (const b of boxes) names.push((await readWord(env, b, { outline: false })).text);
+  return { names, ranks: ranks.length };
+}
+
+function grayInvert(img) {
+  const { data, width, height, channels: C } = img, o = new Uint8ClampedArray(width * height * 4);
+  let mn = 255, mx = 0; const g = new Float32Array(width * height);
+  for (let j = 0, i = 0; j < g.length; j++, i += C) { const v = 255 - (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]); g[j] = v; if (v < mn) mn = v; if (v > mx) mx = v; }
+  const k = mx > mn ? 255 / (mx - mn) : 1;
+  for (let j = 0; j < g.length; j++) { const v = (g[j] - mn) * k; o[j * 4] = o[j * 4 + 1] = o[j * 4 + 2] = v; o[j * 4 + 3] = 255; }
+  return o;
+}
