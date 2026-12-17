@@ -7,9 +7,9 @@ const queue = [
   { kind: 'map', zone: '3', image: img, towers: [
     { x: .52, y: .5, name: '허무한', conf: 97, stronghold: true }, { x: .39, y: .27, name: 'BlackZombie', conf: 91 },
     { x: .22, y: .28, name: 'Igna', conf: 89 }, { x: .67, y: .31, name: 'Rompe94', conf: 92 } ] },
-  { kind: 'duel', names: ['浅浅蓝', '허무한'], image: img },
-  { kind: 'duel', names: ['Foo', 'BIackZombie'], image: img },
-  { kind: 'duel', names: ['Nadie', 'Desconocido'], image: img },
+  { kind: 'duel', defender: '허무한', defenderAlts: ['허무한'], attacker: 'Igna', image: img },
+  { kind: 'duel', defender: 'BIackZornbie', defenderAlts: ['BIackZornbie', 'BIackZombie'], attacker: 'Rompe94', image: img },
+  { kind: 'duel', defender: 'Desconocido', defenderAlts: ['Desconocido'], attacker: 'Igna', image: img },
 ];
 export async function readAny() { return queue.shift(); }
 `);
@@ -27,13 +27,17 @@ ok('3 zonas sin mapa', (txt().match(/Sin mapa todavía/g) || []).length === 3);
 const files = [1, 2, 3, 4].map(i => new w.File(['x'], `c${i}.png`, { type: 'image/png' }));
 const ev = new w.Event('drop', { bubbles: true }); ev.dataTransfer = { files }; doc.querySelector('#iDrop').dispatchEvent(ev); await sleep(300);
 ok('revisión con el mapa en zona 3', doc.querySelector('select[data-zone]')?.value === '3');
-const towerSel = [...doc.querySelectorAll('select[data-tower]')];
+let towerSel = [...doc.querySelectorAll('select[data-tower]')];
 ok('3 duelos en revisión', towerSel.length === 3);
 const label = s => s.selectedOptions[0]?.textContent || '';
 ok('duelo 1 -> bastión 허무한 (automático)', /허무한/.test(label(towerSel[0])));
-ok('duelo 2 -> BlackZombie pese al OCR (BIackZombie)', /BlackZombie/.test(label(towerSel[1])));
-ok('duelo 3 sin torre', towerSel[2].value === '' && /elige la torre/.test(txt()));
+ok('duelo 2 -> BlackZombie por una lectura alternativa (no por el atacante Rompe94)', /BlackZombie/.test(label(towerSel[1])));
+ok('duelo 3 sin torre (el atacante Igna no cuenta)', towerSel[2].value === '' && /elige la torre/.test(txt()));
+// escribir el nombre del defensor a mano busca su torre
+const defInp = doc.querySelector('[data-def="3"]'); defInp.value = 'Rompe94'; fire(defInp, 'change'); await sleep(100);
+ok('nombre del defensor corregido -> Rompe94', /Rompe94/.test(doc.querySelectorAll('select[data-tower]')[2].selectedOptions[0].textContent));
 // asignar el tercero a mano a Igna
+towerSel = [...doc.querySelectorAll('select[data-tower]')];
 const opt = [...towerSel[2].options].find(o => o.textContent === 'Igna'); towerSel[2].value = opt.value; fire(towerSel[2], 'change'); await sleep(100);
 doc.querySelector('[data-notes="3"]').value = 'Velocidad 280'; fire(doc.querySelector('[data-notes="3"]'), 'change');
 doc.querySelector('#iSave').click(); await sleep(400);

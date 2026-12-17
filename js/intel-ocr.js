@@ -23,6 +23,14 @@ function getWorker(onStatus) {
   return workerPromise;
 }
 
+const altWorkers = {};
+/** Workers de un solo idioma (coreano, japonés, chino): solo se crean si un nombre sale dudoso. */
+function getAltWorker(lang) {
+  if (!altWorkers[lang]) altWorkers[lang] = Tesseract.createWorker([lang], 1).then(async w => { await w.setParameters({ tessedit_pageseg_mode: '7' }); return w; })
+    .catch(e => { delete altWorkers[lang]; throw e; });
+  return altWorkers[lang];
+}
+
 async function loadImage(file) {
   try { return await createImageBitmap(file); }
   catch { throw new Error('No pude abrir la imagen (formato no compatible, por ejemplo HEIC). Usa una captura PNG o JPG.'); }
@@ -48,6 +56,13 @@ function makeEnv(img, worker) {
       await worker.setParameters({ tessedit_pageseg_mode: mode === 'sparse' ? '11' : '7' });
       const { data } = await worker.recognize(c, {}, { blocks: mode === 'sparse' });
       return { text: data.text, confidence: data.confidence, lines: (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)) };
+    },
+    async recognizeLang(im, lang) {
+      const c = document.createElement('canvas');
+      c.width = im.width; c.height = im.height;
+      c.getContext('2d').putImageData(new ImageData(im.data, im.width, im.height), 0, 0);
+      try { const { data } = await (await getAltWorker(lang)).recognize(c); return { text: data.text, confidence: data.confidence }; }
+      catch (e) { console.warn('OCR', lang, e); return { text: '', confidence: 0 }; }
     },
   };
 }
@@ -78,7 +93,7 @@ export async function readMap(file, onStatus = () => {}) {
   return { ...r, image: await compressImage(img, { maxWidth: 1400, maxChars: 600000 }) };
 }
 
-/** Lee una pantalla de duelo: {names:[izq, der], image}. */
+/** Lee una pantalla de duelo: {defender, defenderAlts, attacker, image}. */
 export async function readDuel(file, onStatus = () => {}) {
   const img = await loadImage(file);
   const worker = await getWorker(onStatus);
@@ -88,7 +103,7 @@ export async function readDuel(file, onStatus = () => {}) {
 
 /**
  * Lee cualquier captura de la sección: si tiene la barra de zonas y varias torres es un mapa; si no, un duelo.
- * Devuelve {kind:'map', zone, towers, image} o {kind:'duel', names, image}.
+ * Devuelve {kind:'map', zone, towers, image} o {kind:'duel', defender, defenderAlts, attacker, image}.
  */
 export async function readAny(file, onStatus = () => {}) {
   const img = await loadImage(file);

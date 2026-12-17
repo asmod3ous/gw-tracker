@@ -26,7 +26,7 @@ export function keepTowerIds(newTowers, oldTowers = []) {
       if (s >= minScore(o.name) && s > score) { best = o; score = s; }
     }
     if (best) used.add(best.id);
-    return { id: best?.id || tw.id || rid(), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.stronghold ? { stronghold: true } : {}) };
+    return { id: best?.id || tw.id || rid(), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) };
   });
 }
 
@@ -135,8 +135,9 @@ function bindUpload(ctx) {
         if (r.kind === 'map' && !ctx.canEdit()) { skipped.push(files[i].name || 'imagen'); continue; }
         if (r.kind === 'map') items.push({ kind: 'map', zone: r.zone || '', image: r.image, towers: r.towers.map(tw => ({ ...tw, id: rid() })), file: files[i].name || '' });
         else {
-          const m = matchTower(r.names, ZONES.map(z => ({ zone: z, towers: S.zones[z]?.towers || [] })));
-          items.push({ kind: 'duel', names: r.names, image: r.image, zone: m?.zone || '', towerId: m?.towerId || '', auto: !!m, notes: '', file: files[i].name || '' });
+          const it = { kind: 'duel', defender: r.defender || '', alts: r.defenderAlts || [], attacker: r.attacker || '', image: r.image, notes: '', file: files[i].name || '' };
+          const m = matchTower(defenderReads(it), ZONES.map(z => ({ zone: z, towers: S.zones[z]?.towers || [] })));
+          items.push({ ...it, zone: m?.zone || '', towerId: m?.towerId || '', auto: !!m });
         }
       } catch (e) {
         console.error(e);
@@ -163,11 +164,13 @@ function towersByZone() {
   for (const it of S.pending?.items || []) if (it.kind === 'map' && it.zone) out[it.zone] = it.towers;
   return out;
 }
+/** Lecturas del defensor (izquierda) para buscar su torre: la escrita/elegida primero y luego las alternativas del OCR. */
+const defenderReads = it => [...new Set([it.defender, ...(it.edited ? [] : it.alts || [])].filter(Boolean))];
 function rematchDuels() {
   const tz = towersByZone();
   for (const it of S.pending.items) {
     if (it.kind !== 'duel' || it.manual) continue;
-    const m = matchTower(it.names, ZONES.map(z => ({ zone: z, towers: tz[z] })));
+    const m = matchTower(defenderReads(it), ZONES.map(z => ({ zone: z, towers: tz[z] })));
     it.zone = m?.zone || ''; it.towerId = m?.towerId || ''; it.auto = !!m;
   }
 }
@@ -199,9 +202,10 @@ function pendingHtml(ctx) {
       ${it.zone && S.zones[it.zone] ? `<span class="badge warn">${t('reemplaza el mapa guardado')}</span>` : ''}
       <span class="muted">${esc(it.file)} · ${t('{n} torres', { n: it.towers.length })}</span><button data-drop="${i}">${t('Descartar')}</button></div>
       ${mapEditor(it, i)}</div>`).join('')}
-    ${duels.length ? `<div class="tablewrap"><table><thead><tr><th class="l">${t('Captura')}</th><th class="l">${t('Nombres leídos')}</th><th class="l">${t('Torre')}</th><th class="l">${t('Notas')}</th><th></th></tr></thead><tbody>
+    ${duels.length ? `<div class="tablewrap"><table><thead><tr><th class="l">${t('Captura')}</th><th class="l">${t('Defensor (rival)')}</th><th class="l">${t('Torre')}</th><th class="l">${t('Notas')}</th><th></th></tr></thead><tbody>
       ${duels.map(([it, i]) => `<tr class="${it.zone ? '' : 'flag'}"><td class="l"><img class="thumb" src="${it.image}" alt="" data-zoom="${i}"></td>
-        <td class="l">${esc(it.names.filter(Boolean).join(' · ') || '–')}</td>
+        <td class="l"><input data-def="${i}" value="${esc(it.defender)}" maxlength="24" placeholder="${t('Nombre del defensor')}" style="width:150px" title="${t('Defensor (izquierda en la pantalla del duelo)')}">
+          <div class="muted small">${t('atacante')}: ${esc(it.attacker || '–')}</div></td>
         <td class="l"><select data-tower="${i}">${towerOptions(it.zone ? it.zone + '|' + it.towerId : '')}</select>
           ${it.zone ? (it.auto && !it.manual ? `<span class="badge ok">${t('automático')}</span>` : '') : `<span class="badge warn">${t('elige la torre')}</span>`}</td>
         <td class="l"><input data-notes="${i}" value="${esc(it.notes)}" maxlength="300" placeholder="${t('Opcional: héroes, velocidad, etc.')}" style="width:220px"></td>
@@ -230,6 +234,10 @@ function bindPending(ctx) {
   root.querySelectorAll('[data-tower]').forEach(s => s.addEventListener('change', () => {
     const it = P.items[s.dataset.tower]; [it.zone, it.towerId] = s.value ? s.value.split('|') : ['', '']; it.manual = true; draw(ctx);
   }));
+  // corregir el nombre del defensor vuelve a buscar su torre (si no se eligió a mano)
+  root.querySelectorAll('[data-def]').forEach(inp => inp.addEventListener('change', () => {
+    const it = P.items[inp.dataset.def]; it.defender = inp.value.trim(); it.edited = true; rematchDuels(); draw(ctx);
+  }));
   root.querySelectorAll('[data-notes]').forEach(inp => inp.addEventListener('change', () => { P.items[inp.dataset.notes].notes = inp.value.trim(); }));
   root.querySelectorAll('[data-drop]').forEach(b => b.addEventListener('click', () => { P.items.splice(+b.dataset.drop, 1); if (!P.items.length) S.pending = null; else rematchDuels(); draw(ctx); }));
   root.querySelectorAll('[data-zoom]').forEach(im => im.addEventListener('click', () => zoom(P.items[im.dataset.zoom].image)));
@@ -252,7 +260,7 @@ function bindPending(ctx) {
       }
       for (const d of duels) {
         const tw = (towersByZone()[d.zone] || []).find(x => x.id === d.towerId);
-        await ctx.store.addReport(ctx.clan.id, S.gid, { zone: d.zone, towerId: d.towerId, name: tw?.name || '', read: d.names.filter(Boolean), notes: d.notes }, d.image);
+        await ctx.store.addReport(ctx.clan.id, S.gid, { zone: d.zone, towerId: d.towerId, name: tw?.name || '', read: [d.defender, d.attacker].map(x => x || '').slice(0, 2), notes: d.notes }, d.image);
       }
       await loadGw(ctx, S.gid);
       draw(ctx);
@@ -272,7 +280,7 @@ function bindEdit(ctx) {
   $('#eSave').onclick = async () => {
     $('#eSave').disabled = true;
     try {
-      const towers = S.edit.towers.map(tw => ({ id: tw.id, name: tw.name || '', x: tw.x, y: tw.y, ...(tw.stronghold ? { stronghold: true } : {}) }));
+      const towers = S.edit.towers.map(tw => ({ id: tw.id, name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) }));
       await ctx.store.saveZone(ctx.clan.id, S.gid, S.edit.zone, { image: S.edit.image, towers });
       S.zones[S.edit.zone] = { image: S.edit.image, towers }; S.edit = null; draw(ctx);
     } catch (e) { console.error(e); $('#eMsg').textContent = e.message; $('#eSave').disabled = false; }
@@ -304,7 +312,7 @@ function reportsHtml(ctx, reps) {
   return reps.map(r => {
     const mine = r.createdBy === ctx.uid();
     return `<div class="rep"><span class="repimg" data-rimg="${esc(r.id)}">${S.images[r.id] ? `<img class="thumb" src="${S.images[r.id]}" data-zoom-r="${esc(r.id)}" alt="">` : `<button data-load="${esc(r.id)}">${t('Ver captura')}</button>`}</span>
-      <div><div>${esc(r.read?.join(' · ') || '')}</div><div class="muted small">${esc(r.nick || '')} ${fmtDate(r.createdAt)}</div>${r.notes ? `<div>${esc(r.notes)}</div>` : ''}
+      <div><div>${esc(r.read?.[0] || r.name || '')}${r.read?.[1] ? ` <span class="muted small">${t('vs')} ${esc(r.read[1])}</span>` : ''}</div><div class="muted small">${esc(r.nick || '')} ${fmtDate(r.createdAt)}</div>${r.notes ? `<div>${esc(r.notes)}</div>` : ''}
       ${ctx.canEdit() || mine ? `<select data-move="${esc(r.id)}">${towerOptions(r.zone + '|' + r.towerId)}</select> <button class="danger" data-rdel="${esc(r.id)}">${t('Borrar')}</button>` : ''}</div></div>`;
   }).join('');
 }
