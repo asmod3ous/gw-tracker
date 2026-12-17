@@ -1,6 +1,7 @@
 // Traducciones al inglés. Clave = texto exacto en español (sin espacios en los bordes).
 export const EN = {
   // info enemiga
+  'Nombre del defensor': 'Defender name', 'Defensor (izquierda en la pantalla del duelo)': 'Defender (left side of the battle screen)', 'atacante': 'attacker', 'Defensor (rival)': 'Defender (enemy)', 'vs': 'vs',
   'Zona {z}': 'Zone {z}', '{n} torres': '{n} towers', '{n} captura(s)': '{n} screenshot(s)', '{a}/{b} con info': '{a}/{b} with intel', 'Imagen {i}/{n}:': 'Image {i}/{n}:',
   'Info enemiga': 'Enemy intel',
   'Nueva GW': 'New GW',

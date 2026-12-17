@@ -167,7 +167,7 @@ export const DUEL_RANK_RE = /S\s*[.,]?\s*R\s*a\s*n\s*k/i;
 
 /**
  * Empareja los nombres leídos en un duelo con las torres de la GW.
- * @param {string[]} names  nombres leídos (normalmente 2: atacante y defensor)
+ * @param {string[]} names  lecturas del nombre del defensor (la elegida y las alternativas)
  * @param {{zone:string, towers:{id:string,name:string}[]}[]} zones
  * @returns {{zone:string, towerId:string, name:string, score:number, read:string}|null}
  */
@@ -176,9 +176,12 @@ export function matchTower(names, zones) {
   for (const read of names) {
     if (!read) continue;
     for (const z of zones) for (const t of z.towers || []) {
-      if (!t.name) continue;
-      const s = similarity(read, t.name);
-      if (s >= minScore(t.name) && (!best || s > best.score)) best = { zone: z.zone, towerId: t.id, name: t.name, score: s, read };
+      // el nombre (corregido a mano si hizo falta) y las otras lecturas del OCR de esa torre
+      for (const n of [t.name, ...(t.alts || [])]) {
+        if (!n) continue;
+        const s = similarity(read, n);
+        if (s >= minScore(n) && (!best || s > best.score)) best = { zone: z.zone, towerId: t.id, name: t.name, score: s, read };
+      }
     }
   }
   return best;
@@ -188,11 +191,37 @@ export function matchTower(names, zones) {
  * "Entorno" que da el navegador o la prueba:
  *   pixels(sx, sy, sw, sh, scale) -> {data, width, height, channels}   recorte escalado de la captura
  *   recognize(img, mode)          -> {text, confidence, lines?}         OCR de una imagen RGBA {data,width,height}
+ *   recognizeLang(img, lang)      -> {text, confidence}                 (opcional) OCR de una línea con un solo idioma
  *                                     mode 'line' (una línea) o 'sparse' (texto suelto, devuelve lines con bbox)
  *   width, height                                                       tamaño de la captura
  */
+const HANGUL = /\p{Script=Hangul}/u, KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u, HAN = /\p{Script=Han}/u;
+const count = (re, s) => [...s].filter(c => re.test(c)).length;
+
+/**
+ * Elige la lectura de un nombre entre las del modelo combinado (inglés+coreano+chino) y las de cada alfabeto por separado.
+ * El modelo combinado lee bien nombres latinos y coreanos, pero confunde los chinos/japoneses (p. ej. 浅浅蓝 -> "ERE"),
+ * y la confianza no sirve para comparar entre idiomas (el japonés da 80 a "浅浅医"). Por eso se decide por alfabeto:
+ * coreano si el modelo coreano ve hangul con buena confianza; japonés si aparece kana; chino si aparecen ideogramas.
+ * @param {{text,confidence}} base  lectura del modelo combinado
+ * @param {{kor?,jpn?,chi_sim?}} alt  lecturas de cada idioma solo
+ */
+export function pickReading(base, alt = {}) {
+  const k = alt.kor, j = alt.jpn, c = alt.chi_sim;
+  if (k?.text && k.confidence >= 60 && count(HANGUL, k.text) >= Math.ceil([...k.text].length * 0.6)) return k;
+  if (j?.text && j.confidence >= 45 && KANA.test(j.text) && count(KANA, j.text) + count(HAN, j.text) >= Math.ceil([...j.text].length * 0.6)) return j;
+  if (c?.text && c.confidence >= 35 && count(HAN, c.text) >= Math.ceil([...c.text].length * 0.5)) return c;
+  return base;
+}
+/** Idiomas que se prueban por separado cuando la lectura combinada sale dudosa. */
+export const ALT_LANGS = ['kor', 'jpn', 'chi_sim'];
+
+/**
+ * Lee un nombre en `box`. Devuelve {text, confidence, alts:[lecturas distintas]}.
+ * `alts` junta todas las lecturas plausibles (sirven para emparejar con las torres aunque la elegida esté mal).
+ */
 async function readWord(env, box, { outline = true, th = box.th } = {}) {
-  let best = { text: '', confidence: 0 };
+  let best = { text: '', confidence: 0 }, bestImg = null;
   // dos tamaños de letra: el OCR de CJK falla a veces con un tamaño y acierta con el otro
   for (const size of [40, 28]) {
     const k = size / th;
@@ -201,12 +230,24 @@ async function readWord(env, box, { outline = true, th = box.th } = {}) {
     const mask = whiteMask(img.data, W, H, img.channels, outline ? { outline: Math.max(1, Math.round(size * 0.12)) } : { minLum: 170, maxSat: 50 });
     const cl = textCluster(mask, W, H, size);
     if (!cl) continue;
-    const r = await env.recognize(maskToRgba(cl.mask, W, H), 'line');
+    const rgba = maskToRgba(cl.mask, W, H);
+    const r = await env.recognize(rgba, 'line');
     const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
-    if (text && confidence > best.confidence) best = { text, confidence };
+    if (!bestImg || (text && confidence > best.confidence)) { best = { text, confidence }; bestImg = rgba; }
     if (best.confidence >= 75) break;
   }
-  return best;
+  const alts = best.text ? [best.text] : [];
+  if (bestImg && best.confidence < 75 && env.recognizeLang) {
+    const alt = {};
+    for (const lang of ALT_LANGS) {
+      const r = await env.recognizeLang(bestImg, lang);
+      alt[lang] = { text: cleanName(r.text), confidence: Math.round(r.confidence || 0) };
+      if (alt[lang].text && !alts.includes(alt[lang].text)) alts.push(alt[lang].text);
+    }
+    const pick = pickReading(best, alt);
+    if (pick !== best) { best = pick; alts.splice(alts.indexOf(pick.text), 1); alts.unshift(pick.text); }
+  }
+  return { ...best, alts };
 }
 
 /**
@@ -227,14 +268,15 @@ export async function readMapCore(env, onStatus = () => {}) {
     const b = nameBoxForRing(r);
     const w = await readWord(env, b);
     // el marcador va sobre el retrato (a la izquierda del anillo)
-    towers.push({ x: +((r.x - 0.6 * r.d) / env.width).toFixed(4), y: +(r.y / env.height).toFixed(4), name: w.text, conf: w.confidence, ...(r.stronghold ? { stronghold: true } : {}) });
+    towers.push({ x: +((r.x - 0.6 * r.d) / env.width).toFixed(4), y: +(r.y / env.height).toFixed(4), name: w.text, conf: w.confidence, alts: w.alts, ...(r.stronghold ? { stronghold: true } : {}) });
   }
   return { towers, zone };
 }
 
 /**
  * Lee los dos nombres de la pantalla de un duelo (VS): están justo encima de cada "S.Rank".
- * Devuelve {names:[izquierda, derecha]} (cualquiera puede venir vacío).
+ * Izquierda = defensor (el rival, dueño de la torre), derecha = atacante (nuestro jugador).
+ * Devuelve {defender, defenderAlts[], attacker} (pueden venir vacíos).
  */
 export async function readDuelCore(env, onStatus = () => {}) {
   onStatus('Buscando nombres…');
@@ -248,9 +290,10 @@ export async function readDuelCore(env, onStatus = () => {}) {
     if (rk) { const h = rk.y1 - rk.y0; boxes.push({ x: rk.x0 - h * 2, y: rk.y0 - h * 1.3, w: rk.x1 - rk.x0 + h * 4, h: h * 1.25, th: h * 0.8 }); }
     else boxes.push(side === 'L' ? { x: W * 0.28, y: H * 0.03, w: W * 0.16, h: H * 0.05, th: H * 0.025 } : { x: W * 0.56, y: H * 0.03, w: W * 0.16, h: H * 0.05, th: H * 0.025 });
   }
-  const names = [];
-  for (const b of boxes) names.push((await readWord(env, b, { outline: false })).text);
-  return { names, ranks: ranks.length };
+  // en la pantalla del duelo el DEFENSOR (la torre rival) está siempre a la izquierda y el atacante a la derecha
+  const def = await readWord(env, boxes[0], { outline: false });
+  const atk = await readWord(env, boxes[1], { outline: false });
+  return { defender: def.text, defenderAlts: def.alts, attacker: atk.text, ranks: ranks.length };
 }
 
 function grayInvert(img) {

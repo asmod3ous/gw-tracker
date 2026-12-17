@@ -3,7 +3,10 @@
 
 import Tesseract from 'tesseract.js'; import sharp from 'sharp';
 import { readMapCore, readDuelCore } from '../js/intel-core.js';
-const w = await Tesseract.createWorker(['eng','kor','chi_sim'],1,{langPath: process.cwd() + '/lang', cacheMethod:'none'});
+const opts = { langPath: process.cwd() + '/lang', cacheMethod: 'none' };
+const w = await Tesseract.createWorker(['eng','kor','chi_sim'], 1, opts);
+const alt = {}; for (const l of ['kor', 'jpn', 'chi_sim']) { alt[l] = await Tesseract.createWorker([l], 1, opts); await alt[l].setParameters({ tessedit_pageseg_mode: '7' }); }
+const png = img => sharp(Buffer.from(img.data.buffer), { raw: { width: img.width, height: img.height, channels: 4 } }).png().toBuffer();
 for (const [kind, file] of [['map', process.argv[2]], ['duel', process.argv[3]]]) {
   if (!file) continue;
   const meta = await sharp(file).metadata(); const raw = await sharp(file).removeAlpha().raw().toBuffer();
@@ -18,7 +21,8 @@ for (const [kind, file] of [['map', process.argv[2]], ['duel', process.argv[3]]]
       await w.setParameters({ tessedit_pageseg_mode: mode === 'sparse' ? '11' : '7' });
       const d = (await w.recognize(buf, {}, { blocks: true })).data;
       return { text: d.text, confidence: d.confidence, lines: (d.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines)) };
-    } };
+    },
+    recognizeLang: async (img, lang) => { const d = (await alt[lang].recognize(await png(img))).data; return { text: d.text, confidence: d.confidence }; } };
   console.log(kind, JSON.stringify(await (kind==='map'?readMapCore:readDuelCore)(env)));
 }
-await w.terminate();
+await w.terminate(); for (const x of Object.values(alt)) await x.terminate();
