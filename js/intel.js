@@ -210,12 +210,18 @@ function towerOptions(sel) {
     tz[z].map(tw => `<option value="${z}|${esc(tw.id)}" ${sel === z + '|' + tw.id ? 'selected' : ''}>${esc(tw.name || '?')}${tw.stronghold ? ' ★' : ''}</option>`).join('')}</optgroup>`).join('');
 }
 
+/** Otras lecturas del OCR como sugerencias del campo (al hacer clic se pueden elegir). Devuelve ` list="id">…<datalist…` */
+function altList(id, alts = [], cur = '') {
+  const opts = (alts || []).filter(a => a && a !== cur);
+  return opts.length ? ` list="${id}"><datalist id="${id}">${opts.map(a => `<option value="${esc(a)}">`).join('')}</datalist` : '';
+}
+
 function mapEditor(it, idx) {
   return `<div class="mapwrap" data-map="${idx}"><img src="${it.image}" alt="">
     ${it.towers.map((tw, j) => `<span class="mk ${tw.stronghold ? 'sh' : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${j + 1}</span>`).join('')}</div>
     <p class="muted small">Haz clic en el mapa para agregar una torre que no se detectó.</p>
     <div class="towers">${it.towers.map((tw, j) => `<div class="row tw"><span class="mk-n">${j + 1}</span>
-      <input data-map="${idx}" data-tw="${j}" value="${esc(tw.name)}" maxlength="24" placeholder="Nombre" class="${!tw.name || (tw.conf != null && tw.conf < 70) ? 'dubious' : ''}">
+      <input data-map="${idx}" data-tw="${j}" value="${esc(tw.name)}" maxlength="24" placeholder="Nombre" class="${!tw.name || (tw.conf != null && tw.conf < 70) ? 'dubious' : ''}"${altList(`dl-${idx}-${j}`, tw.alts, tw.name)}>
       ${tw.stronghold ? `<span class="badge">${t('bastión')}</span>` : ''}
       <button data-del-map="${idx}" data-tw="${j}" title="Quitar torre">✕</button></div>`).join('')}</div>`;
 }
@@ -233,7 +239,7 @@ function pendingHtml(ctx) {
       ${mapEditor(it, i)}</div>`).join('')}
     ${duels.length ? `<div class="tablewrap"><table><thead><tr><th class="l">${t('Captura')}</th><th class="l">${t('Defensor (rival)')}</th><th class="l">${t('Torre')}</th><th class="l">${t('Notas')}</th><th></th></tr></thead><tbody>
       ${duels.map(([it, i]) => `<tr class="${it.zone ? '' : 'flag'}"><td class="l"><img class="thumb" src="${it.image}" alt="" data-zoom="${i}"></td>
-        <td class="l"><input data-def="${i}" value="${esc(it.defender)}" maxlength="24" placeholder="${t('Nombre del defensor')}" style="width:150px" title="${t('Defensor (izquierda en la pantalla del duelo)')}">
+        <td class="l"><input data-def="${i}" value="${esc(it.defender)}" maxlength="24" placeholder="${t('Nombre del defensor')}" style="width:150px" title="${t('Defensor (izquierda en la pantalla del duelo)')}"${altList(`dl-def-${i}`, it.alts, it.defender)}>
           <div class="muted small">${t('atacante')}: ${esc(it.attacker || '–')}</div></td>
         <td class="l"><select data-tower="${i}">${towerOptions(it.zone ? it.zone + '|' + it.towerId : '')}</select>
           ${it.zone ? (it.auto && !it.manual ? `<span class="badge ok">${t('automático')}</span>` : '') : `<span class="badge warn">${t('elige la torre')}</span>`}</td>
