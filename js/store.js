@@ -14,7 +14,8 @@
 //   clans/{clanId}/members/{uid}          -> {role: owner|editor|viewer|pending, nick, joinedAt}  (sin datos personales)
 //   clans/{clanId}/players/{playerId}     -> {name, aliases[], active, createdAt}
 //   clans/{clanId}/snapshots/{YYYY-MM-DD} -> {date, season, possibleAttacks, entries:{playerId:{name,rank,ow,od,ol,dw,dd,dl}}, createdBy, updatedAt}
-//   clans/{clanId}/gwars/{gid}            -> {enemy, number, createdBy, createdAt}   GW contra un clan (info enemiga)
+//   clans/{clanId}/gwars/{gid}            -> {enemy, number, createdBy, createdAt, share?:{code, expiresAt}}   GW contra un clan (info enemiga)
+//   sharedGw/{código}                    -> {clanId, gid, expiresAt, createdBy}   link público de una GW (24 h, solo con el código exacto)
 //   clans/{clanId}/gwars/{gid}/zones/{1|2|3}         -> {image (JPEG data URL), towers:[{id,name,x,y}], updatedBy, updatedAt}
 //   clans/{clanId}/gwars/{gid}/reports/{rid}         -> {zone, towerId, name, read[], notes, createdBy, nick, createdAt}
 //   clans/{clanId}/gwars/{gid}/reportImages/{rid}    -> {image, createdBy}   captura del duelo (aparte: se carga al abrirla)
@@ -36,6 +37,9 @@ export const clanNameKey = n => String(n || '').toLowerCase().replace(/[\t\n\f\r
 const takenMsg = n => `Ya existe un clan llamado “${n}”. Elige otro nombre o, si es tu clan, pide el código a su dueño y únete.`;
 const normPlayer = n => String(n || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+/** Código del link público: 10 caracteres al azar (62^10 combinaciones, no se puede adivinar). */
+export const shareCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+export const SHARE_MS = 24 * 3600 * 1000; // el link vence solo a las 24 h
 const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
 class LocalStore {
@@ -106,7 +110,21 @@ class LocalStore {
   // --- info enemiga (GW: mapa de 3 zonas, torres y capturas de duelos) ---
   _gw(id, gid) { const c = this.db.clans[id]; c.gwars ||= {}; return gid ? c.gwars[gid] : c.gwars; }
   _saveSafe() { try { this._save(); } catch (e) { throw new Error('El navegador no tiene espacio para guardar más capturas en modo local.'); } }
-  async listGwars(id) { return Object.entries(this._gw(id)).map(([gid, g]) => ({ id: gid, enemy: g.enemy, number: g.number, createdAt: g.createdAt })); }
+  async listGwars(id) { return Object.entries(this._gw(id)).map(([gid, g]) => ({ id: gid, enemy: g.enemy, number: g.number, createdAt: g.createdAt, share: g.share || null })); }
+  async shareGwar(id, gid) {
+    const g = this._gw(id, gid); this.db.shared ||= {};
+    if (g.share) delete this.db.shared[g.share.code];
+    const share = { code: shareCode(), expiresAt: Date.now() + SHARE_MS };
+    this.db.shared[share.code] = { clanId: id, gid, expiresAt: share.expiresAt };
+    g.share = share; this._save(); return share;
+  }
+  async unshareGwar(id, gid) { const g = this._gw(id, gid); if (g.share) delete this.db.shared?.[g.share.code]; g.share = null; this._save(); }
+  async getShared(code) {
+    const sh = this.db.shared?.[code]; if (!sh) return null;
+    if (sh.expiresAt <= Date.now()) return { expired: true };
+    const g = this._gw(sh.clanId, sh.gid); if (!g) return null;
+    return { clanId: sh.clanId, gid: sh.gid, expiresAt: sh.expiresAt, gw: { id: sh.gid, enemy: g.enemy, number: g.number } };
+  }
   async saveGwar(id, g) {
     const gid = g.id || rid(); const cur = this._gw(id)[gid] || { zones: {}, reports: {}, images: {}, createdAt: Date.now() };
     this._gw(id)[gid] = { ...cur, enemy: g.enemy, number: g.number }; this._saveSafe(); return gid;
@@ -406,7 +424,40 @@ export class FirebaseStore {
   _ms(v) { return v?.toMillis ? v.toMillis() : v || 0; }
   async listGwars(id) {
     const s = await this.F.getDocs(this._c('clans', id, 'gwars'));
-    return s.docs.map(d => ({ id: d.id, enemy: d.data().enemy, number: d.data().number, createdAt: this._ms(d.data().createdAt) }));
+    return s.docs.map(d => ({ id: d.id, enemy: d.data().enemy, number: d.data().number, createdAt: this._ms(d.data().createdAt),
+      share: d.data().share ? { code: d.data().share.code, expiresAt: this._ms(d.data().share.expiresAt) } : null }));
+  }
+  /** Crea (o reemplaza) el link público de la GW: el código anterior deja de existir. Vence a las 24 h. */
+  async shareGwar(id, gid) {
+    const { writeBatch, getDoc, Timestamp } = this.F;
+    const cur = await getDoc(this._d('clans', id, 'gwars', gid));
+    const old = cur.data()?.share?.code;
+    const code = shareCode(), expiresAt = Timestamp.fromMillis(Date.now() + SHARE_MS - 60000);
+    const b = writeBatch(this.db);
+    if (old) b.delete(this._d('sharedGw', old));
+    b.set(this._d('sharedGw', code), { clanId: id, gid, expiresAt, createdBy: this.uid });
+    b.update(this._d('clans', id, 'gwars', gid), { share: { code, expiresAt } });
+    await b.commit();
+    return { code, expiresAt: expiresAt.toMillis() };
+  }
+  async unshareGwar(id, gid) {
+    const { writeBatch, getDoc } = this.F;
+    const cur = await getDoc(this._d('clans', id, 'gwars', gid));
+    const b = writeBatch(this.db);
+    if (cur.data()?.share?.code) b.delete(this._d('sharedGw', cur.data().share.code));
+    b.update(this._d('clans', id, 'gwars', gid), { share: null });
+    await b.commit();
+  }
+  /** Para la página pública (sin login): {clanId, gid, expiresAt, gw}, {expired:true} o null. */
+  async getShared(code) {
+    const { getDoc } = this.F;
+    const sh = await getDoc(this._d('sharedGw', code)).catch(() => null);
+    if (!sh?.exists()) return null;
+    const { clanId, gid, expiresAt } = sh.data();
+    if (this._ms(expiresAt) <= Date.now()) return { expired: true };
+    const g = await getDoc(this._d('clans', clanId, 'gwars', gid)).catch(() => null);
+    if (!g?.exists() || g.data().share?.code !== code) return null;
+    return { clanId, gid, expiresAt: this._ms(expiresAt), gw: { id: gid, enemy: g.data().enemy, number: g.data().number } };
   }
   async saveGwar(id, g) {
     const { setDoc, doc, serverTimestamp } = this.F;
@@ -421,6 +472,8 @@ export class FirebaseStore {
     const subs = await Promise.all(['zones', 'reports', 'reportImages'].map(k => getDocs(this._c('clans', id, 'gwars', gid, k))));
     // de a pocos: cada documento puede pesar cerca de 1 MB
     for (const s of subs) for (const d of s.docs) await deleteDoc(d.ref);
+    const g = await this.F.getDoc(this._d('clans', id, 'gwars', gid)).catch(() => null);
+    if (g?.data()?.share?.code) await deleteDoc(this._d('sharedGw', g.data().share.code)).catch(() => {});
     await deleteDoc(this._d('clans', id, 'gwars', gid));
   }
   async getZones(id, gid) {

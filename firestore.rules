@@ -41,6 +41,14 @@ service cloud.firestore {
     function namePath(key) { return /databases/$(database)/documents/clanNames/$(key); }
     function creatorPath(uid) { return /databases/$(database)/documents/clanOwners/$(uid); }
     // el nombre que queda tras la escritura está reservado para este clan en clanNames
+    // GW compartida: share = {code, expiresAt} vigente (vence sola a las 24 h)
+    function sharedNow(d) { return d.get('share', null) != null && d.share.expiresAt > request.time; }
+    function gwShared(clanId, gid) { return sharedNow(get(/databases/$(database)/documents/clans/$(clanId)/gwars/$(gid)).data); }
+    function shareOk(d) {
+      return d.get('share', null) == null
+        || (d.share.keys().hasOnly(['code', 'expiresAt']) && d.share.code is string && d.share.code.size() == 10
+            && d.share.expiresAt is timestamp && d.share.expiresAt <= request.time + duration.value(25, 'h'));
+    }
     function nameReservedFor(clanId) {
       return getAfter(namePath(nameKey(request.resource.data.name))).data.clanId == clanId;
     }
@@ -148,6 +156,22 @@ service cloud.firestore {
     }
 
     // --- Pantalla pública: resumen opcional, legible por cualquiera ---
+    // Link público de una GW: sharedGw/{código al azar} -> {clanId, gid, expiresAt, createdBy}.
+    // Se lee solo sabiendo el código exacto (no se puede listar). Lo crean/borran dueño o editores del clan.
+    match /sharedGw/{code} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn() && code.matches('^[A-Za-z0-9]{10}$')
+        && request.resource.data.keys().hasOnly(['clanId', 'gid', 'expiresAt', 'createdBy'])
+        && request.resource.data.clanId is string && request.resource.data.gid is string
+        && canEdit(request.resource.data.clanId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h');
+      allow update: if false;
+      allow delete: if signedIn() && canEdit(resource.data.clanId);
+    }
+
     match /publicClans/{clanId} {
       allow read: if true;
       allow create, update: if (canEdit(clanId) || isAdmin())
@@ -251,19 +275,21 @@ service cloud.firestore {
       // Info enemiga: una GW contra un clan rival, el mapa de sus 3 zonas y las capturas de duelos.
       // Dueños/editores crean la GW y suben los mapas; cualquier miembro (también lector) sube duelos.
       match /gwars/{gid} {
-        allow read: if canRead(clanId);
+        // link público: mientras la GW esté compartida (y no venza) cualquiera puede leerla, sin login
+        allow read: if canRead(clanId) || sharedNow(resource.data);
         allow create: if canEdit(clanId)
           && request.resource.data.keys().hasOnly(['enemy', 'number', 'createdBy', 'createdAt'])
           && str(request.resource.data.enemy, 40)
           && request.resource.data.number is int && request.resource.data.number >= 1 && request.resource.data.number <= 9999
           && request.resource.data.createdBy == request.auth.uid;
-        allow update: if canEdit(clanId) && onlyChanged(['enemy', 'number'])
+        allow update: if canEdit(clanId) && onlyChanged(['enemy', 'number', 'share'])
           && str(request.resource.data.enemy, 40)
-          && request.resource.data.number is int && request.resource.data.number >= 1 && request.resource.data.number <= 9999;
+          && request.resource.data.number is int && request.resource.data.number >= 1 && request.resource.data.number <= 9999
+          && shareOk(request.resource.data);
         allow delete: if isOwner(clanId) || isAdmin();
 
         match /zones/{zone} {
-          allow read: if canRead(clanId);
+          allow read: if canRead(clanId) || gwShared(clanId, gid);
           allow create, update: if canEdit(clanId)
             && zone in ['1', '2', '3']
             && request.resource.data.keys().hasOnly(['image', 'towers', 'updatedBy', 'updatedAt'])
@@ -273,7 +299,7 @@ service cloud.firestore {
           allow delete: if isOwner(clanId) || isAdmin();
         }
         match /reports/{rid} {
-          allow read: if canRead(clanId);
+          allow read: if canRead(clanId) || gwShared(clanId, gid);
           allow create: if isMember(clanId)
             && request.resource.data.keys().hasOnly(['zone', 'towerId', 'name', 'read', 'notes', 'createdBy', 'nick', 'createdAt'])
             && request.resource.data.zone in ['', '1', '2', '3']
@@ -292,7 +318,7 @@ service cloud.firestore {
           allow delete: if canEdit(clanId) || isAdmin() || (isMember(clanId) && resource.data.createdBy == request.auth.uid);
         }
         match /reportImages/{rid} {
-          allow read: if canRead(clanId);
+          allow read: if canRead(clanId) || gwShared(clanId, gid);
           allow create: if isMember(clanId)
             && request.resource.data.keys().hasOnly(['image', 'createdBy'])
             && request.resource.data.image is string && request.resource.data.image.size() <= 900000
