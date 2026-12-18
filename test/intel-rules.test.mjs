@@ -2,7 +2,7 @@
 // npx firebase emulators:exec --only firestore --project gwt-test "node test/intel-rules.test.mjs"
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'fs';
-import { doc, getDoc, setDoc, getDocs, collection, writeBatch, updateDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, getDocs, collection, writeBatch, updateDoc, deleteDoc, Timestamp } from 'firebase/firestore';
 const env = await initializeTestEnvironment({ projectId: 'gwt-test', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 } });
 let pass = 0, fail = 0;
 const t = async (name, p) => { try { await p; pass++; console.log('ok  ', name); } catch (e) { fail++; console.log('FAIL', name, '->', String(e.message).split('\n')[0]); } };
@@ -42,6 +42,29 @@ await t('lector lee imagen de duelo', assertSucceeds(getDoc(doc(vw, 'clans/A/gwa
 await t('lector borra su duelo (y su imagen)', assertSucceeds((() => { const b = writeBatch(vw); b.delete(doc(vw, 'clans/A/gwars/G/reportImages/R1')); b.delete(doc(vw, 'clans/A/gwars/G/reports/R1')); return b.commit(); })()));
 await t('editor borra duelo ajeno', assertSucceeds(deleteDoc(doc(ed, 'clans/A/gwars/G/reports/R4'))));
 await t('editor NO borra GW', assertFails(deleteDoc(doc(ed, 'clans/A/gwars/G'))));
+// link público
+const anon = env.unauthenticatedContext().firestore();
+await assertSucceeds(setDoc(doc(ed, 'clans/A/gwars/G/zones/3'), zone('ed')));
+await assertSucceeds(addRep(ed, 'R5', 'ed'));
+const inH = h => Timestamp.fromMillis(Date.now() + h * 3600e3);
+const share = (db, code, exp, by = 'ed', clanId = 'A') => { const b = writeBatch(db); b.set(doc(db, 'sharedGw', code), { clanId, gid: 'G', expiresAt: exp, createdBy: by }); b.update(doc(db, 'clans/A/gwars/G'), { share: { code, expiresAt: exp } }); return b.commit(); };
+await t('sin link: anónimo NO lee la GW', assertFails(getDoc(doc(anon, 'clans/A/gwars/G'))));
+await t('lector NO crea link', assertFails(share(vw, 'AAAAAAAAAA', inH(24), 'vw')));
+await t('link de más de 25 h NO', assertFails(share(ed, 'AAAAAAAAAA', inH(48))));
+await t('código que no es de 10 caracteres NO', assertFails(share(ed, 'gw12-rivales', inH(24))));
+await t('editor crea link de 24 h', assertSucceeds(share(ed, 'AbCdEfGhIj', inH(24))));
+await t('anónimo lee el código exacto', assertSucceeds(getDoc(doc(anon, 'sharedGw/AbCdEfGhIj'))));
+await t('anónimo NO lista los códigos', assertFails(getDocs(collection(anon, 'sharedGw'))));
+await t('anónimo lee la GW compartida', assertSucceeds(getDoc(doc(anon, 'clans/A/gwars/G'))));
+await t('anónimo lee mapas y duelos', assertSucceeds(Promise.all([getDocs(collection(anon, 'clans/A/gwars/G/zones')), getDocs(collection(anon, 'clans/A/gwars/G/reports')), getDoc(doc(anon, 'clans/A/gwars/G/reportImages/R5'))])));
+await t('anónimo NO escribe', assertFails(setDoc(doc(anon, 'clans/A/gwars/G/reports/X'), rep('x'))));
+await t('anónimo NO lee jugadores ni registros', assertFails(getDocs(collection(anon, 'clans/A/players'))));
+await t('anónimo NO lee el clan', assertFails(getDoc(doc(anon, 'clans/A'))));
+await t('anónimo NO borra el link', assertFails(deleteDoc(doc(anon, 'sharedGw/AbCdEfGhIj'))));
+await t('dejar de compartir', assertSucceeds((() => { const b = writeBatch(ed); b.delete(doc(ed, 'sharedGw/AbCdEfGhIj')); b.update(doc(ed, 'clans/A/gwars/G'), { share: null }); return b.commit(); })()));
+await t('tras dejar de compartir, anónimo NO lee mapas', assertFails(getDocs(collection(anon, 'clans/A/gwars/G/zones'))));
+await env.withSecurityRulesDisabled(async c => { await updateDoc(doc(c.firestore(), 'clans/A/gwars/G'), { share: { code: 'ZZZZZZZZZZ', expiresAt: Timestamp.fromMillis(Date.now() - 1000) } }); });
+await t('link vencido: anónimo NO lee mapas', assertFails(getDocs(collection(anon, 'clans/A/gwars/G/zones'))));
 await t('dueño borra mapa y GW', assertSucceeds(deleteDoc(doc(own, 'clans/A/gwars/G/zones/3')).then(() => deleteDoc(doc(own, 'clans/A/gwars/G')))));
 console.log(`\n${pass} ok, ${fail} FAIL`);
 await env.cleanup();

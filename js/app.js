@@ -2,7 +2,7 @@ import { createStore, clanKey } from './store.js';
 import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity, minScore } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
-import { renderIntel } from './intel.js';
+import { renderIntel, renderSharedIntel } from './intel.js';
 import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups } from './stats.js';
 
@@ -28,6 +28,11 @@ async function boot() {
   observeLang();
   state.store = await createStore();
   if (new URLSearchParams(location.search).has('public')) return renderPublic();
+  const shared = new URLSearchParams(location.search).get('g');
+  if (shared) { // link público de una GW (Info enemiga): solo lectura, sin login
+    $('#tabs').hidden = true; $('#btnAuth').hidden = true; $('#clanSelect').hidden = true;
+    return renderSharedIntel({ main, store: state.store, code: shared.replace(/[^A-Za-z0-9]/g, '').slice(0, 10) });
+  }
   $('#mode').textContent = state.store.mode === 'local' ? 'Modo local (sin Firebase)' : '';
   state.store.onAuth(async user => {
     state.user = user;

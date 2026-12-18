@@ -1,6 +1,11 @@
 // Traducciones al inglés. Clave = texto exacto en español (sin espacios en los bordes).
 export const EN = {
   // info enemiga
+  'Compartir link público (24 h)': 'Share public link (24 h)', 'Cualquiera con el link ve los mapas y las capturas de esta GW, sin login. El link no lleva nombres y vence solo.': 'Anyone with the link sees the maps and screenshots of this GW, without signing in. The link has no names and expires on its own.',
+  'Link público': 'Public link', 'Copiar': 'Copy', 'Copiado': 'Copied', 'vence {d}': 'expires {d}', 'Crea un link nuevo por 24 h; el anterior deja de funcionar': 'Creates a new link for 24 h; the old one stops working',
+  'Nuevo link (24 h)': 'New link (24 h)', 'Dejar de compartir': 'Stop sharing', 'Link no disponible': 'Link not available',
+  'Este link venció. Pide uno nuevo a quien lo compartió.': 'This link has expired. Ask whoever shared it for a new one.', 'Este link no existe o se dejó de compartir.': 'This link does not exist or is no longer shared.',
+  'Info enemiga · solo lectura · el link vence {d}': 'Enemy intel · read-only · link expires {d}',
   'Nombre del defensor': 'Defender name', 'Defensor (izquierda en la pantalla del duelo)': 'Defender (left side of the battle screen)', 'atacante': 'attacker', 'Defensor (rival)': 'Defender (enemy)', 'vs': 'vs',
   'Zona {z}': 'Zone {z}', '{n} torres': '{n} towers', '{n} captura(s)': '{n} screenshot(s)', '{a}/{b} con info': '{a}/{b} with intel', 'Imagen {i}/{n}:': 'Image {i}/{n}:',
   'Info enemiga': 'Enemy intel',

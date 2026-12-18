@@ -1,7 +1,7 @@
 // Pestaña "Info enemiga": por cada GW (clan rival + número) se suben las capturas del mapa de las 3 zonas
 // y las pantallas de duelo; cada duelo se asocia a la torre del rival que corresponde y después se consulta
 // qué torres ya tienen info.
-import { t } from './i18n.js';
+import { t, getLang } from './i18n.js';
 import { matchTower } from './intel-core.js';
 import { similarity, minScore } from './match.js';
 
@@ -51,7 +51,21 @@ async function loadGw(ctx, gid) {
 const gwTitle = g => `GW ${g.number} · ${g.enemy}`;
 const reportsOf = (z, id) => S.reports.filter(r => r.zone === z && r.towerId === id);
 
+const shareUrl = code => `${location.origin}${location.pathname}?g=${code}`;
+const fmtTime = ms => new Date(ms).toLocaleString(getLang() === 'es' ? 'es' : 'en', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+const activeShare = g => g?.share && g.share.expiresAt > Date.now() ? g.share : null;
+
+function shareHtml(gw) {
+  const sh = activeShare(gw);
+  if (!sh) return `<div class="row share"><button id="shOn">${t('Compartir link público (24 h)')}</button>
+    <span class="muted small">${t('Cualquiera con el link ve los mapas y las capturas de esta GW, sin login. El link no lleva nombres y vence solo.')}</span></div>`;
+  return `<div class="row share"><b>${t('Link público')}</b><input id="shUrl" readonly value="${esc(shareUrl(sh.code))}" style="width:340px">
+    <button id="shCopy">${t('Copiar')}</button><span class="muted small">${t('vence {d}', { d: fmtTime(sh.expiresAt) })}</span>
+    <button id="shNew" title="${t('Crea un link nuevo por 24 h; el anterior deja de funcionar')}">${t('Nuevo link (24 h)')}</button><button id="shOff" class="danger">${t('Dejar de compartir')}</button></div>`;
+}
+
 function draw(ctx) {
+  if (S.public) return drawPublic(ctx);
   const { main, canEdit } = ctx;
   const gw = S.gwars.find(g => g.id === S.gid);
   const head = `<div class="card"><div class="row">
@@ -62,6 +76,7 @@ function draw(ctx) {
       ${gw && ctx.isOwner() ? '<button id="gwDel" class="danger">Borrar GW</button>' : ''}
     </div>
     <p class="muted">Por cada GW sube las capturas del mapa de las 3 zonas (la barra de abajo a la derecha indica la zona) y las pantallas de los duelos. Cada duelo se asocia solo a la torre del rival que corresponde; así ves qué torres ya tienen info.</p>
+    ${gw && canEdit() ? shareHtml(gw) : ''}
     <div id="gwForm"></div></div>`;
   if (!gw) {
     main().innerHTML = head + (S.gwars.length ? '' : `<div class="card"><p>${canEdit() ? t('Todavía no hay GW. Crea una con el nombre del clan rival y el número de GW.') : t('Todavía no hay GW registradas.')}</p></div>`);
@@ -85,7 +100,21 @@ function draw(ctx) {
   bindZones(ctx);
 }
 
+function bindShare(ctx) {
+  const gw = S.gwars.find(g => g.id === S.gid);
+  const run = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { console.error(e); alert(e.message); } draw(ctx); };
+  $('#shOn')?.addEventListener('click', e => run(e.target, async () => { gw.share = await ctx.store.shareGwar(ctx.clan.id, gw.id); }));
+  $('#shNew')?.addEventListener('click', e => run(e.target, async () => { gw.share = await ctx.store.shareGwar(ctx.clan.id, gw.id); }));
+  $('#shOff')?.addEventListener('click', e => run(e.target, async () => { await ctx.store.unshareGwar(ctx.clan.id, gw.id); gw.share = null; }));
+  $('#shCopy')?.addEventListener('click', async () => {
+    const inp = $('#shUrl');
+    try { await navigator.clipboard.writeText(inp.value); } catch { inp.select(); document.execCommand?.('copy'); }
+    $('#shCopy').textContent = t('Copiado');
+  });
+}
+
 function bindHead(ctx) {
+  bindShare(ctx);
   $('#gwSel')?.addEventListener('change', async e => { await loadGw(ctx, e.target.value); draw(ctx); });
   $('#gwNew')?.addEventListener('click', () => showGwForm(ctx));
   $('#gwEdit')?.addEventListener('click', () => showGwForm(ctx, S.gwars.find(g => g.id === S.gid)));
@@ -312,7 +341,7 @@ function reportsHtml(ctx, reps) {
   return reps.map(r => {
     const mine = r.createdBy === ctx.uid();
     return `<div class="rep"><span class="repimg" data-rimg="${esc(r.id)}">${S.images[r.id] ? `<img class="thumb" src="${S.images[r.id]}" data-zoom-r="${esc(r.id)}" alt="">` : `<button data-load="${esc(r.id)}">${t('Ver captura')}</button>`}</span>
-      <div><div>${esc(r.read?.[0] || r.name || '')}${r.read?.[1] ? ` <span class="muted small">${t('vs')} ${esc(r.read[1])}</span>` : ''}</div><div class="muted small">${esc(r.nick || '')} ${fmtDate(r.createdAt)}</div>${r.notes ? `<div>${esc(r.notes)}</div>` : ''}
+      <div><div>${esc(r.read?.[0] || r.name || '')}${r.read?.[1] ? ` <span class="muted small">${t('vs')} ${esc(r.read[1])}</span>` : ''}</div><div class="muted small">${S.public ? '' : esc(r.nick || '') + ' '}${fmtDate(r.createdAt)}</div>${r.notes ? `<div>${esc(r.notes)}</div>` : ''}
       ${ctx.canEdit() || mine ? `<select data-move="${esc(r.id)}">${towerOptions(r.zone + '|' + r.towerId)}</select> <button class="danger" data-rdel="${esc(r.id)}">${t('Borrar')}</button>` : ''}</div></div>`;
   }).join('');
 }
@@ -357,4 +386,30 @@ function zoom(src) {
   const lb = $('#lightbox'); if (!lb || !src) return;
   lb.innerHTML = `<img src="${src}" alt="">`; lb.hidden = false;
   lb.onclick = () => { lb.hidden = true; lb.innerHTML = ''; };
+}
+
+// ---------- página pública (link compartido, solo lectura, sin login) ----------
+/** Muestra la GW de un link público ?g=código. */
+export async function renderSharedIntel({ main, store, code }) {
+  main().innerHTML = `<p class="muted">${t('Cargando…')}</p>`;
+  const sh = await store.getShared(code).catch(e => { console.error(e); return null; });
+  if (!sh || sh.expired) {
+    main().innerHTML = `<div class="card"><h2>${t('Link no disponible')}</h2><p>${t(sh?.expired ? 'Este link venció. Pide uno nuevo a quien lo compartió.' : 'Este link no existe o se dejó de compartir.')}</p></div>`;
+    return;
+  }
+  const ctx = { main, store, clan: { id: sh.clanId }, canEdit: () => false, isOwner: () => false, uid: () => null, state: { tab: 'intel' } };
+  Object.assign(S, { public: true, clanId: sh.clanId, gwars: [sh.gw], gid: sh.gid, expiresAt: sh.expiresAt, pending: null, edit: null, open: null, images: {}, loaded: true });
+  [S.zones, S.reports] = await Promise.all([store.getZones(sh.clanId, sh.gid), store.listReports(sh.clanId, sh.gid)]);
+  draw(ctx);
+}
+
+function drawPublic(ctx) {
+  const gw = S.gwars[0];
+  const withInfo = z => (S.zones[z]?.towers || []).filter(tw => reportsOf(z, tw.id).length).length;
+  ctx.main().innerHTML = `<div class="card"><h2 style="margin:0">${esc(gwTitle(gw))}</h2>
+      <p class="muted">${t('Info enemiga · solo lectura · el link vence {d}', { d: fmtTime(S.expiresAt) })}</p></div>
+    <div class="strip">${ZONES.map(z => { const n = S.zones[z]?.towers?.length || 0;
+      return `<div><b>${n ? `${withInfo(z)}/${n}` : '–'}</b><span>${esc(zoneLabel(z))} · ${n ? t('torres con info') : t('sin mapa')}</span></div>`; }).join('')}</div>
+    <div class="grid3 zones">${ZONES.map(z => zoneHtml(ctx, z)).join('')}</div><div id="lightbox" class="lightbox" hidden></div>`;
+  bindZones(ctx);
 }
