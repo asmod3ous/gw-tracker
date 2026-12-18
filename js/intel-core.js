@@ -4,7 +4,7 @@
 import { similarity, minScore } from './match.js';
 
 /**
- * Busca los íconos de torre del mapa: el anillo verde que acompaña a cada defensor.
+ * Busca los íconos de torre del mapa: el anillo (verde en tu mapa, rojo en el del rival) que acompaña a cada defensor.
  * Devuelve [{x, y, d}] (centro y diámetro en píxeles de la imagen), de arriba abajo e izquierda a derecha.
  * @param {Uint8Array|Uint8ClampedArray} px  píxeles
  * @param {number} W @param {number} H @param {number} C canales (3 o 4)
@@ -13,7 +13,8 @@ export function findTowerRings(px, W, H, C = 4) {
   const m = new Uint8Array(W * H);
   for (let j = 0, i = 0; j < W * H; j++, i += C) {
     const r = px[i], g = px[i + 1], b = px[i + 2];
-    m[j] = g > 110 && g - r > 35 && g - b > 60 ? 1 : 0;
+    // verde: mapa de tu clan; rojo: mapa del clan rival durante la guerra
+    m[j] = (g > 110 && g - r > 35 && g - b > 60) || (r > 130 && r - g > 60 && r - b > 50) ? 1 : 0;
   }
   const seen = new Uint8Array(W * H), out = [];
   const stack = new Int32Array(W * H);
@@ -128,7 +129,8 @@ export function textCluster(mask, W, H, th, cx = W / 2) {
   const comps = components(mask, W, H);
   const letters = comps.filter(c => {
     const h = c.y1 - c.y0 + 1, w = c.x1 - c.x0 + 1;
-    return h >= th * 0.3 && h <= th * 1.4 && w <= th * 1.6 && Math.abs((c.y0 + c.y1) / 2 - H / 2) < th * 0.7;
+    // también trazos planos y anchos: el ideograma 一 (o una raya) mide poco de alto
+    return (h >= th * 0.3 || (w >= th * 0.6 && w <= th * 1.3 && h >= th * 0.06)) && h <= th * 1.4 && w <= th * 1.6 && Math.abs((c.y0 + c.y1) / 2 - H / 2) < th * 0.7;
   }).sort((a, b) => a.x0 - b.x0);
   if (!letters.length) return null;
   const mid = c => (c.x0 + c.x1) / 2;
@@ -195,26 +197,35 @@ export function matchTower(names, zones) {
  *                                     mode 'line' (una línea) o 'sparse' (texto suelto, devuelve lines con bbox)
  *   width, height                                                       tamaño de la captura
  */
-const HANGUL = /\p{Script=Hangul}/u, KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u, HAN = /\p{Script=Han}/u;
+const HANGUL = /\p{Script=Hangul}/u, HAN = /\p{Script=Han}/u;
+const KANA = /[\u3041-\u3096\u30a1-\u30fa]/u; // hiragana y katakana (sin marcas de repetición como ヾ, que el OCR inventa)
 const count = (re, s) => [...s].filter(c => re.test(c)).length;
+const ASCII = /^[\x20-\x7e]+$/;
 
 /**
- * Elige la lectura de un nombre entre las del modelo combinado (inglés+coreano+chino) y las de cada alfabeto por separado.
+ * Elige la lectura de un nombre entre la del modelo combinado (inglés+coreano+chino) y las de cada alfabeto por separado.
  * El modelo combinado lee bien nombres latinos y coreanos, pero confunde los chinos/japoneses (p. ej. 浅浅蓝 -> "ERE"),
  * y la confianza no sirve para comparar entre idiomas (el japonés da 80 a "浅浅医"). Por eso se decide por alfabeto:
- * coreano si el modelo coreano ve hangul con buena confianza; japonés si aparece kana; chino si aparecen ideogramas.
+ * coreano si el modelo coreano ve hangul con buena confianza; japonés si aparece kana; chino (simplificado o
+ * tradicional, el de más confianza) si aparecen ideogramas.
  * @param {{text,confidence}} base  lectura del modelo combinado
- * @param {{kor?,jpn?,chi_sim?}} alt  lecturas de cada idioma solo
+ * @param {{kor?,jpn?,chi_sim?,chi_tra?}} alt  lecturas de cada idioma solo
  */
 export function pickReading(base, alt = {}) {
-  const k = alt.kor, j = alt.jpn, c = alt.chi_sim;
-  if (k?.text && k.confidence >= 60 && count(HANGUL, k.text) >= Math.ceil([...k.text].length * 0.6)) return k;
-  if (j?.text && j.confidence >= 45 && KANA.test(j.text) && count(KANA, j.text) + count(HAN, j.text) >= Math.ceil([...j.text].length * 0.6)) return j;
-  if (c?.text && c.confidence >= 35 && count(HAN, c.text) >= Math.ceil([...c.text].length * 0.5)) return c;
+  const k = alt.kor, j = alt.jpn;
+  const minHan = base.confidence < 50 ? 20 : 35; // si la lectura combinada es basura, un chino flojo igual es mejor
+  const han = [alt.chi_sim, alt.chi_tra].filter(c => c?.text && c.confidence >= minHan && count(HAN, c.text) >= Math.ceil([...c.text].length * 0.5))
+    .sort((a, b) => b.confidence - a.confidence)[0];
+  // el modelo coreano "ve" hangul en ideogramas chinos: gana solo si además supera al chino
+  if (k?.text && k.confidence >= 60 && k.confidence >= (han ? han.confidence + 15 : 0) && count(HANGUL, k.text) >= Math.ceil([...k.text].length * 0.6)) return k;
+  if (j?.text && j.confidence >= 45 && count(KANA, j.text) >= 2 && !(ASCII.test(base.text) && base.confidence >= 85)) return j;
+  if (han && !(ASCII.test(base.text) && base.confidence >= 85)) return han;
   return base;
 }
-/** Idiomas que se prueban por separado cuando la lectura combinada sale dudosa. */
-export const ALT_LANGS = ['kor', 'jpn', 'chi_sim'];
+/** Idiomas que se prueban por separado cuando la lectura combinada no es claramente latina o coreana. */
+export const ALT_LANGS = ['kor', 'jpn', 'chi_sim', 'chi_tra'];
+/** La lectura combinada basta: latino con mucha confianza, o coreano con buena confianza. */
+const confident = r => r.text && ((ASCII.test(r.text) && r.confidence >= 85) || (count(HANGUL, r.text) === [...r.text].length && r.confidence >= 80));
 
 /**
  * Lee un nombre en `box`. Devuelve {text, confidence, alts:[lecturas distintas]}.
@@ -234,10 +245,10 @@ async function readWord(env, box, { outline = true, th = box.th } = {}) {
     const r = await env.recognize(rgba, 'line');
     const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
     if (!bestImg || (text && confidence > best.confidence)) { best = { text, confidence }; bestImg = rgba; }
-    if (best.confidence >= 75) break;
+    if (confident(best)) break;
   }
   const alts = best.text ? [best.text] : [];
-  if (bestImg && best.confidence < 75 && env.recognizeLang) {
+  if (bestImg && !confident(best) && env.recognizeLang) {
     const alt = {};
     for (const lang of ALT_LANGS) {
       const r = await env.recognizeLang(bestImg, lang);
@@ -260,7 +271,9 @@ export async function readMapCore(env, onStatus = () => {}) {
   const zone = detectZone(full.data, full.width, full.height, full.channels);
   const d = rings.length ? rings.map(r => r.d).sort((a, b) => a - b)[rings.length >> 1] : env.width * 0.025;
   const sh = { x: STRONGHOLD.x * env.width, y: STRONGHOLD.y * env.height, d, stronghold: true };
-  if (!rings.some(r => Math.hypot(r.x - sh.x, r.y - sh.y) < d * 1.5)) rings.unshift(sh);
+  // fuera: íconos más chicos que una torre (la X roja de "sin ataques") y marcos rojos del retrato del bastión
+  const kept = rings.filter(r => r.d >= d * 0.8 && Math.hypot(r.x - sh.x, r.y - sh.y) >= d * 1.5);
+  rings.length = 0; rings.push(sh, ...kept);
   const towers = [];
   for (let i = 0; i < rings.length; i++) {
     onStatus(`Torre ${i + 1}/${rings.length}…`);
