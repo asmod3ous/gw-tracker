@@ -1,0 +1,12 @@
+# Worker gratis de Cloudflare (sin tarjeta). Lo despliega .github/workflows/bot-deploy.yml.
+name = "gw-bot"
+main = "src/worker.js"
+compatibility_date = "2025-12-01"
+workers_dev = true
+
+[vars]
+GH_REPO = "asmod3ous/gw-tracker"
+GH_REF = "main"
+SITE_URL = "https://asmod3ous.github.io/gw-tracker/"
+# Secretos (los sube el workflow desde los secrets de GitHub): DISCORD_PUBLIC_KEY, DISCORD_APP_ID, DISCORD_TOKEN,
+# DISCORD_GUILD_ID, STORAGE_CHANNEL_ID, CLAN_ID, FIREBASE_SA, GH_TOKEN

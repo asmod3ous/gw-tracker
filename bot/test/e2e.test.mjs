@@ -1,0 +1,158 @@
+// Prueba de punta a punta del bot contra el emulador de Firestore, con Discord y GitHub simulados.
+//   npx firebase emulators:exec --only firestore --project gwt-test "node bot/test/e2e.test.mjs"
+// (o con el emulador ya corriendo: FIRESTORE_EMULATOR=127.0.0.1:8085 node bot/test/e2e.test.mjs)
+// Con MAP=mapa.png y DUEL=duelo.png también corre el OCR real (necesita `npm ci` en bot/ocr).
+import fs from 'node:fs';
+import worker from '../src/worker.js';
+import { Firestore } from '../lib/firestore.js';
+import { GW } from '../lib/gw.js';
+
+const EMU = process.env.FIRESTORE_EMULATOR || process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8085';
+let fails = 0; const ok = (name, cond, extra = '') => { console.log((cond ? '✔ ' : '✘ ') + name + (cond ? '' : ' ' + extra)); if (!cond) fails++; };
+
+// ---------- claves y entorno ----------
+const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+const pub = Buffer.from(await crypto.subtle.exportKey('raw', kp.publicKey)).toString('hex');
+const { privateKey } = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign']);
+const pem = '-----BEGIN PRIVATE KEY-----\n' + Buffer.from(await crypto.subtle.exportKey('pkcs8', privateKey)).toString('base64') + '\n-----END PRIVATE KEY-----\n';
+const project = 'gwt-test-' + Date.now();
+const env = { DISCORD_PUBLIC_KEY: pub, DISCORD_APP_ID: '111', DISCORD_TOKEN: 'bot-token', DISCORD_GUILD_ID: '222', STORAGE_CHANNEL_ID: '33333', CLAN_ID: 'clanA',
+  FIREBASE_SA: JSON.stringify({ project_id: project, client_email: 'x@y', private_key: pem }), GH_TOKEN: 'gh', FIRESTORE_EMULATOR: EMU, SITE_URL: 'https://site.test/gw/', BOT_URL: 'https://bot.test' };
+Object.assign(process.env, { FIREBASE_SA: env.FIREBASE_SA, DISCORD_TOKEN: env.DISCORD_TOKEN, STORAGE_CHANNEL_ID: env.STORAGE_CHANNEL_ID, SITE_URL: env.SITE_URL, FIRESTORE_EMULATOR: EMU });
+
+// ---------- Discord / GitHub / CDN simulados ----------
+const edits = [], stored = [], dispatched = [], files = {};
+let msgSeq = 900000;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const url = typeof input === 'string' ? input : input.url;
+  if (url.startsWith('https://discord.com/api/v10/webhooks/')) { edits.push(init.body instanceof FormData ? JSON.parse(init.body.get('payload_json')) : JSON.parse(init.body)); return Response.json({ id: 'm' }); }
+  if (/\/channels\/\d+\/messages$/.test(url) && init.method === 'POST') { const id = String(++msgSeq); stored.push({ id, content: JSON.parse(init.body.get('payload_json')).content }); return Response.json({ id, attachments: [{ url: `https://cdn.discordapp.com/attachments/${id}/f.png?ex=ffffffff` }] }); }
+  if (/\/channels\/\d+\/messages\/\d+$/.test(url)) { const id = url.split('/').pop(); return Response.json({ id, attachments: [{ url: `https://cdn.discordapp.com/attachments/${id}/f.png?ex=ffffffff` }] }); }
+  if (url.startsWith('https://api.github.com/')) { dispatched.push(JSON.parse(init.body).inputs.job); return new Response(null, { status: 204 }); }
+  if (url.startsWith('https://cdn.test/')) return new Response(files[url]);
+  if (url.startsWith('http://' + EMU)) return realFetch(input, init);
+  throw new Error('fetch inesperado: ' + url);
+};
+globalThis.caches = { default: { match: async () => null, put: async () => {} } };
+
+// ---------- interacciones firmadas ----------
+const sign = async body => { const t = String(Math.floor(Date.now() / 1000)); const s = Buffer.from(await crypto.subtle.sign('Ed25519', kp.privateKey, new TextEncoder().encode(t + body))).toString('hex'); return { t, s }; };
+let seq = 0;
+async function cmd(name, opts = {}, { user = 'u1', nick = 'Gus', perms = '0', attachments = {} } = {}) {
+  const it = { type: 2, id: String(++seq), token: 'tok' + seq, guild_id: '222', member: { nick, permissions: perms, user: { id: user, username: nick } },
+    data: { name, options: Object.entries(opts).map(([k, v]) => ({ name: k, value: v, type: attachments[v] ? 11 : typeof v === 'number' ? 4 : 3 })), resolved: { attachments } } };
+  const body = JSON.stringify(it), { t, s } = await sign(body), waits = [];
+  const res = await worker.fetch(new Request('https://bot.test/interactions', { method: 'POST', body, headers: { 'x-signature-ed25519': s, 'x-signature-timestamp': t } }), env, { waitUntil: p => waits.push(p) });
+  const j = await res.json(); await Promise.all(waits);
+  return { res: j, edit: edits.at(-1), text: JSON.stringify(edits.at(-1) || j) };
+}
+
+// firma inválida y PING
+{
+  const r = await worker.fetch(new Request('https://bot.test/', { method: 'POST', body: '{"type":1}', headers: { 'x-signature-ed25519': '00'.repeat(64), 'x-signature-timestamp': '1' } }), env, {});
+  ok('firma inválida -> 401', r.status === 401);
+  const body = '{"type":1}', { t, s } = await sign(body);
+  const p = await worker.fetch(new Request('https://bot.test/', { method: 'POST', body, headers: { 'x-signature-ed25519': s, 'x-signature-timestamp': t } }), env, {});
+  ok('PING -> PONG', (await p.json()).type === 1);
+}
+
+const fsx = new Firestore(JSON.parse(env.FIREBASE_SA), { emulator: EMU }), gw = new GW(fsx, 'clanA');
+
+let r = await cmd('zones');
+ok('/zones sin GW avisa', /create-war/.test(r.text), r.text);
+
+r = await cmd('create-war', { enemy: 'Rivales' });
+ok('/create-war responde diferido', r.res.type === 5);
+const war = await gw.war();
+ok('/create-war crea la GW #1', war?.enemy === 'Rivales' && war.number === 1, JSON.stringify(war));
+ok('/create-war link 24h30m', Math.abs(new Date(war.share.expiresAt) - Date.now() - 24.5 * 3600e3) < 60e3);
+const shared = await fsx.get('sharedGw/' + war.share.code);
+ok('sharedGw apunta a la GW', shared?.clanId === 'clanA' && shared.gid === war.id);
+ok('/create-war muestra el link', r.text.includes('https://site.test/gw/?g=' + war.share.code), r.text);
+r = await cmd('create-war', { enemy: 'Otros' });
+ok('segunda GW = #2', (await gw.war()).number === 2);
+const war2 = await gw.war();
+
+// zona cargada (como la dejaría el OCR)
+const towers = [{ id: 'sh', name: 'Boss', x: 0.5, y: 0.5, stronghold: true }, { id: 'a', name: 'Alpha', x: 0.6, y: 0.2 }, { id: 'b', name: 'Beta', x: 0.2, y: 0.21 }, { id: 'c', name: 'Gamma', x: 0.4, y: 0.7 }];
+await gw.saveZone(war2.id, '1', { image: 'https://bot.test/img/33333/1234567', towers, by: 'test' });
+
+r = await cmd('zones');
+ok('/zones muestra zona 1 con 4 torres', /4 towers/.test(r.text) && r.text.includes('?g='), r.text);
+r = await cmd('tower', { tower: 'z1-2' });
+ok('/tower z1-2 = Beta (fila de arriba, izquierda)', r.text.includes('z1-2 · Beta'), r.text);
+r = await cmd('tower', { tower: 'z1-9' });
+ok('/tower torre inexistente', /has 4 towers/.test(r.text), r.text);
+r = await cmd('tower', { tower: 'hola' });
+ok('/tower código malo', /not a tower code/.test(r.text), r.text);
+
+// calls
+r = await cmd('call', { tower: 'z1-3' });
+ok('/call z1-3 reserva', /called by \*\*Gus/.test(r.text), r.text);
+r = await cmd('call', { tower: 'z1 3' }, { user: 'u2', nick: 'Otro' });
+ok('/call repetido avisa que ya está calleada', /already called by \*\*Gus/.test(r.text), r.text);
+r = await cmd('uncall', { tower: 'z1-3' }, { user: 'u2', nick: 'Otro' });
+ok('/uncall de otro sin permiso se niega', /only they/.test(r.text), r.text);
+r = await cmd('calls');
+ok('/calls lista', /z1-3\*\* Alpha → Gus/.test(r.text), r.text);
+r = await cmd('tower', { tower: 'z1-3' });
+ok('/tower muestra el call', /Called by \*\*Gus/.test(r.text), r.text);
+r = await cmd('uncall', { tower: 'z1-3' }, { user: 'u2', nick: 'Admin', perms: String(1 << 5) });
+ok('/uncall de admin libera', /free again/.test(r.text), r.text);
+r = await cmd('call', { tower: 'z1-3' }, { user: 'u2', nick: 'Otro' });
+ok('/call después de liberar', /called by \*\*Otro/.test(r.text), r.text);
+
+// send-wardata con torre: sin OCR
+files['https://cdn.test/duel.png'] = new Uint8Array([137, 80, 78, 71]);
+r = await cmd('send-wardata', { image: 'att1', tower: 'z1-4', notes: 'speed 280' }, { attachments: { att1: { url: 'https://cdn.test/duel.png', filename: 'duel.png', content_type: 'image/png' } } });
+ok('/send-wardata tower: guarda al tiro', /Saved to \*\*z1-4\*\* Gamma/.test(r.text), r.text);
+const reps = await gw.reports(war2.id);
+ok('reporte guardado con la torre y la imagen del bot', reps.length === 1 && reps[0].towerId === 'c' && reps[0].createdBy === 'discord:u1' && reps[0].nick === 'Gus');
+ok('imagen = URL del bot, no data URL', (await gw.reportImage(war2.id, reps[0].id)) === `https://bot.test/img/33333/${stored.at(-1).id}`);
+r = await cmd('tower', { tower: 'z1-4' });
+ok('/tower muestra la captura con URL vigente', r.text.includes('speed 280') && r.text.includes('cdn.discordapp.com/attachments/' + stored.at(-1).id), r.text);
+
+// /img
+let im = await worker.fetch(new Request('https://bot.test/img/33333/1234567'), env, {});
+ok('/img redirige a la URL vigente', im.status === 302 && im.headers.get('location').includes('/1234567/'));
+im = await worker.fetch(new Request('https://bot.test/img/99999/1234567'), env, {});
+ok('/img de otro canal -> 404', im.status === 404);
+
+// upload-zones / send-wardata sin torre: encolan el OCR
+r = await cmd('upload-zones', { image1: 'm1' }, { attachments: { m1: { url: 'https://cdn.test/map.png', filename: 'map.png', content_type: 'image/png' } } });
+ok('/upload-zones encola el OCR', dispatched.length === 1 && /Reading 1 map/.test(r.text), r.text);
+const job = await fsx.get('botJobs/' + dispatched[0]);
+ok('el job guarda el token (no va al workflow)', job?.token === 'tok' + seq && job.kind === 'zones' && job.gid === war2.id);
+r = await cmd('upload-zones', { image1: 'x' }, { attachments: { x: { url: 'https://cdn.test/a.txt', filename: 'a.txt', content_type: 'text/plain' } } });
+ok('/upload-zones rechaza no-imágenes', r.res.data?.flags === 64);
+r = await cmd('zones', {}, {}); // otra guild
+{
+  const it = { type: 2, id: 'x', token: 't', guild_id: '999', member: { user: { id: '1' } }, data: { name: 'zones' } };
+  const body = JSON.stringify(it), { t, s } = await sign(body);
+  const res = await (await worker.fetch(new Request('https://bot.test/', { method: 'POST', body, headers: { 'x-signature-ed25519': s, 'x-signature-timestamp': t } }), env, {})).json();
+  ok('otro servidor de Discord se rechaza', /home server/.test(res.data.content));
+}
+
+// OCR real (opcional)
+if (process.env.MAP) {
+  const { runJob, closeEngine } = await import('../ocr/run.mjs');
+  files['https://cdn.test/map.png'] = fs.readFileSync(process.env.MAP);
+  await runJob(dispatched[0]);
+  const z = await gw.zones(war2.id);
+  const zone = Object.keys(z).find(k => k !== '1') || '1';
+  ok('OCR del mapa guarda la zona', z[zone]?.towers.length >= 5, JSON.stringify(Object.keys(z)));
+  ok('la respuesta lista las torres', /towers/.test(JSON.stringify(edits.at(-1))), JSON.stringify(edits.at(-1)).slice(0, 300));
+  ok('job borrado', !(await fsx.get('botJobs/' + dispatched[0])));
+  if (process.env.DUEL) {
+    files['https://cdn.test/duel2.png'] = fs.readFileSync(process.env.DUEL);
+    await cmd('send-wardata', { image: 'd' }, { attachments: { d: { url: 'https://cdn.test/duel2.png', filename: 'duel2.png', content_type: 'image/png' } } });
+    await runJob(dispatched.at(-1));
+    console.log('  duelo:', JSON.stringify(edits.at(-1)).slice(0, 300));
+    ok('OCR del duelo guarda el reporte', (await gw.reports(war2.id)).length === 2);
+  }
+  await closeEngine();
+}
+
+console.log(fails ? `\n${fails} fallaron` : '\nTodo OK');
+process.exit(fails ? 1 : 0);

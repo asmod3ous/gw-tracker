@@ -1,0 +1,16 @@
+{
+  "name": "gw-bot-ocr",
+  "private": true,
+  "type": "module",
+  "description": "OCR del bot de Discord (corre en GitHub Actions): mismo OCR del sitio (Tesseract + PaddleOCR) en Node",
+  "dependencies": {
+    "@tesseract.js-data/chi_sim": "^1.0.0",
+    "@tesseract.js-data/chi_tra": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/jpn": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
+    "onnxruntime-web": "^1.20.0",
+    "sharp": "^0.33.5",
+    "tesseract.js": "^5.1.1"
+  }
+}

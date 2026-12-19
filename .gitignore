@@ -2,3 +2,4 @@ node_modules
 test/.tmp-js/
 test/lang/
 test/harness.mjs
+bot/ocr/.lang/

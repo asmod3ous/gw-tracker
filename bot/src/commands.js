@@ -1,0 +1,25 @@
+// Comandos de barra del bot (en inglés). Se registran con `node register.mjs` (lo hace el deploy).
+// default_member_permissions "32" = Manage Server: create-war y upload-zones quedan solo para admins por defecto;
+// se puede abrir a un rol en Ajustes del servidor → Integraciones → (el bot) sin tocar el código.
+const STR = 3, INT = 4, ATT = 11;
+const war = { type: INT, name: 'war', description: 'GW number (default: the latest war)', min_value: 1, max_value: 9999 };
+const tower = (required = true) => ({ type: STR, name: 'tower', description: 'Tower code, e.g. z1-10 (zone 1, tower 10)', required, max_length: 8 });
+
+export const COMMANDS = [
+  { name: 'create-war', description: 'Create a new Guild War and a public link valid for 24h30m', default_member_permissions: '32', options: [
+    { type: STR, name: 'enemy', description: 'Enemy guild name', required: true, max_length: 40 },
+    { type: INT, name: 'number', description: 'GW number (default: last + 1)', min_value: 1, max_value: 9999 }] },
+  { name: 'upload-zones', description: 'Upload zone map screenshots (z1, z2, z3); towers and names are read by OCR', default_member_permissions: '32', options: [
+    { type: ATT, name: 'image1', description: 'Zone map screenshot', required: true },
+    { type: ATT, name: 'image2', description: 'Another zone map screenshot' },
+    { type: ATT, name: 'image3', description: 'Another zone map screenshot' }, war] },
+  { name: 'zones', description: 'Show the zones of the current war and the public link', options: [war] },
+  { name: 'send-wardata', description: 'Send a duel screenshot; it is matched to the enemy tower automatically', options: [
+    { type: ATT, name: 'image', description: 'Duel (VS) screenshot', required: true },
+    tower(false),
+    { type: STR, name: 'notes', description: 'Notes (heroes, speed, artifacts…)', max_length: 300 }, war] },
+  { name: 'tower', description: 'Show the info of one tower, e.g. z1-10', options: [tower(), war] },
+  { name: 'call', description: 'Call (reserve) a tower so nobody else attacks it', options: [tower(), { type: STR, name: 'note', description: 'Optional note', max_length: 100 }] },
+  { name: 'uncall', description: 'Release a tower you called', options: [tower()] },
+  { name: 'calls', description: 'List the called towers of the current war' },
+];

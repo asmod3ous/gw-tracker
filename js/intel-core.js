@@ -389,3 +389,39 @@ function grayInvert(img) {
   for (let j = 0; j < g.length; j++) { const v = (g[j] - mn) * k; o[j * 4] = o[j * 4 + 1] = o[j * 4 + 2] = v; o[j * 4 + 3] = 255; }
   return o;
 }
+
+/**
+ * Reutiliza los ids de las torres anteriores (para no perder los duelos ya asociados): primero por nombre (o por
+ * alguna de sus lecturas alternativas) y, si no, por posición en el mapa, porque las torres no se mueven. Así se
+ * puede volver a subir un mapa leído con nombres malos y los duelos siguen en su torre.
+ */
+export function keepTowerIds(newTowers, oldTowers = []) {
+  const used = new Set();
+  const byName = newTowers.map(tw => {
+    let best = null, score = 0;
+    for (const o of oldTowers) {
+      if (used.has(o.id) || !tw.name) continue;
+      for (const on of [o.name, ...(o.alts || [])]) for (const nn of [tw.name, ...(tw.alts || [])]) {
+        if (!on || !nn) continue;
+        const s = similarity(nn, on);
+        if (s >= minScore(on) && s > score) { best = o; score = s; }
+      }
+    }
+    if (best) used.add(best.id);
+    return best;
+  });
+  return newTowers.map((tw, i) => {
+    let best = byName[i];
+    if (!best && tw.x != null) {
+      let d = 0.03; // ~3% del ancho/alto de la captura
+      for (const o of oldTowers) {
+        if (used.has(o.id) || o.x == null || !!o.stronghold !== !!tw.stronghold) continue;
+        const dd = Math.hypot(o.x - tw.x, o.y - tw.y);
+        if (dd < d) { d = dd; best = o; }
+      }
+      if (best) used.add(best.id);
+    }
+    return { id: best?.id || tw.id || Math.random().toString(36).slice(2, 9), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) };
+  });
+}
+

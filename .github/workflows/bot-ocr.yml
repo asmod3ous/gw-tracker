@@ -1,0 +1,35 @@
+# OCR del bot de Discord. Lo lanza el Worker (workflow_dispatch) con el id de un trabajo guardado en Firestore
+# (botJobs/{id}); el token de la interacción de Discord queda en Firestore, no en este log (el repo es público).
+name: Bot OCR
+run-name: Bot OCR ${{ inputs.job }}
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: botJobs id
+        required: true
+permissions:
+  contents: read
+jobs:
+  ocr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bot/ocr/package-lock.json
+      - name: Install OCR
+        working-directory: bot/ocr
+        run: npm ci --no-audit --no-fund
+      - name: Run OCR
+        env:
+          JOB: ${{ inputs.job }}
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          STORAGE_CHANNEL_ID: ${{ secrets.STORAGE_CHANNEL_ID }}
+        run: |
+          [[ "$JOB" =~ ^[A-Za-z0-9]{20}$ ]] || { echo "job id inválido"; exit 1; }
+          node bot/ocr/run.mjs "$JOB"
