@@ -49,6 +49,42 @@ const wr = weekTable([bad, good], good, {}, 9).find(x => x.pid === 'r');
 ok('rebase: la semana no resta el dato malo y se marca', wr.ow === 55 && wr.flags.includes('rebase') && !wr.flags.includes('baja'));
 ok('rebase: reweek cuenta desde la semana 1', reweekSnapshot(good, bad, 8, 9).entries.r.weeks === 8 && reweekSnapshot(good, bad, 8, 9).entries.r.undone === 13);
 
+// --- sin registro anterior con acumulado de temporada (nombre mal leído antes) ---
+const nb = { date: '2026-12-19', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { z: mk(50, 6, 7, { weeks: 7, undone: 0, rebase: true }) } };
+const wz = weekTable([bad, nb], nb, {}, 9).find(x => x.pid === 'z');
+ok('sin registro anterior + rebase: se marca Base corregida y no Nuevo', wz.flags.includes('rebase') && !wz.flags.includes('nuevo'));
+
+// --- unir jugadores (nombre mal leído creó un repetido) ---
+const { mergePlayerSnapshots } = await import(base + 'stats.js');
+const s5 = { date: '2026-11-28', season: 'T', weekNo: 5, possibleAttacks: 45, entries: { v: mk(30, 5, 5, { weeks: 5, undone: 5 }) } };
+const s6 = { date: '2026-12-05', season: 'T', weekNo: 6, possibleAttacks: 9, entries: { x: mk(38, 5, 6, { weeks: 6, undone: 0 }) } }; // "Veral8" leído mal, quedó como nuevo
+const s7 = { date: '2026-12-12', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { v: mk(45, 6, 7, { weeks: 7, undone: 0, rebase: true }) } }; // vuelve bien leído, base por no tener registro anterior
+const m = mergePlayerSnapshots([s5, s6, s7], 'x', 'v', 'Vera18', 9);
+const m6 = m.changed.find(s => s.date === '2026-12-05'), m7 = m.changed.find(s => s.date === '2026-12-12');
+ok('merge: el registro del repetido pasa al jugador correcto', m6 && !m6.entries.x && m6.entries.v.name === 'Vera18');
+ok('merge: el periodo del repetido cuenta 1 semana y sus no hechos (9 − 9 = 0)', m6.entries.v.weeks === 1 && m6.entries.v.undone === 0);
+ok('merge: la base automática siguiente se quita y cuenta su periodo (9 − 9 = 0)', m7 && !m7.entries.v.rebase && m7.entries.v.weeks === 1 && m7.entries.v.undone === 0);
+const stm = seasonTable([s5, m6, m7], 'T', {}, 9).find(x => x.pid === 'v');
+ok('merge: temporada de 7 semanas con 58 ataques y 5 no hechos', stm.weeks === 7 && stm.atk === 58 && stm.undone === 5);
+ok('merge: no une si aparecen juntos en un registro', mergePlayerSnapshots([s5, { ...s6, entries: { ...s6.entries, v: mk(31, 5, 5) } }], 'x', 'v', 'V', 9).conflicts.join() === '2026-12-05');
+
+// --- recalcular temporada: semana de la base mal adivinada inventaba 18 no hechos ---
+const { recalcSeason, topAttacks, suggestWeekNo, defaultJoinWeek } = await import(base + 'stats.js');
+const b0 = { date: '2026-11-28', season: 'T', weekNo: 6, possibleAttacks: 54, entries: { a: mk(36, 0, 0, { weeks: 6, undone: 18 }), c: mk(30, 6, 0, { weeks: 6, undone: 18 }), m: mk(20, 0, 0, { weeks: 6, undone: 5, undoneManual: true }) } };
+const b1 = { date: '2026-12-19', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { a: mk(63, 0, 0, { weeks: 1, undone: 0 }), c: mk(57, 6, 0, { weeks: 1, undone: 0 }), z: mk(32, 4, 0, { weeks: 1, undone: 0 }) } };
+ok('antes: 18 no hechos inventados', seasonTable([b0, b1], 'T', {}, 9).find(x => x.pid === 'a').undone === 18);
+const rc = recalcSeason([b0, b1], 'T', 9);
+const r0 = rc.find(x => x.date === '2026-11-28'), r1 = rc.find(x => x.date === '2026-12-19') || b1;
+ok('recalc: la base pasa a la semana 4 (36 ÷ 9)', r0.weekNo === 4 && r0.entries.a.weeks === 4 && r0.entries.a.undone === 0);
+ok('recalc: respeta no hechos editados a mano', r0.entries.m.undone === 5);
+const sa = seasonTable([r0, r1], 'T', {}, 9);
+ok('recalc: 63 ataques en 7 semanas = 0 no hechos', sa.find(x => x.pid === 'a').undone === 0 && sa.find(x => x.pid === 'a').weeks === 7);
+ok('recalc: nuevo con 36 ataques cuenta 4 semanas y 0 no hechos', r1.entries.z.weeks === 4 && r1.entries.z.undone === 0);
+ok('topAttacks ignora una sola fila inflada', topAttacks([113, 63, 63, 40]) === 63);
+ok('semana por ataques aunque se salten cargas', suggestWeekNo({ date: '2026-11-28', weekNo: 4 }, '2026-12-19', 7) === 7 && suggestWeekNo({ date: '2026-11-28', weekNo: 4 }, '2026-12-19', 4) === 7);
+ok('entrada por defecto: inicio del periodo (faltantes = no hechos)', defaultJoinWeek(3, 7, 4, 9).week === 5 && !defaultJoinWeek(3, 7, 4, 9).forced && defaultJoinWeek(3, 7, 4, 9).byAttacks === 7);
+ok('entrada forzada por ataques que no caben', defaultJoinWeek(63, 7, 4, 9).week === 1 && defaultJoinWeek(63, 7, 4, 9).forced);
+
 if (process.argv[2] === 'unit') process.exit();
 
 // --- interfaz ---

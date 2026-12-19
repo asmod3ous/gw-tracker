@@ -25,7 +25,8 @@ export function diffSnapshot(snap, prev) {
   for (const [pid, e] of Object.entries(snap.entries || {})) {
     // rebase: el registro anterior de este jugador estaba mal leído; esta carga es su nueva base (acumulado desde la semana 1)
     const p = e.rebase ? null : prev?.entries?.[pid];
-    const d = { name: e.name, rank: e.rank, flags: e.rebase && prev?.entries?.[pid] ? ['rebase'] : [] };
+    // también sin registro anterior: su acumulado es de toda la temporada (p. ej. antes se leyó con otro nombre)
+    const d = { name: e.name, rank: e.rank, flags: e.rebase && prev ? ['rebase'] : [] };
     for (const k of KEYS) {
       const v = (e[k] ?? 0) - (p ? (p[k] ?? 0) : 0);
       d[k] = v;
@@ -109,12 +110,13 @@ export function seasonTable(snaps, season, players, perWeek = PER_WEEK) {
       if (e.rebase) { a.weeks = 0; a.undone = 0; } // su acumulado se rehízo en este registro: lo anterior no cuenta
       a.weeks += entryWeeks(e, snap, perWeek);
       a.undone += entryUndone(pid, snap, prev, perWeek);
+      if (a.joinWeek == null || e.rebase) a.joinWeek = joinWeekOf(e, snap, perWeek);
       a.entry = e; a.lastDate = snap.date;
     }
   });
   return Object.entries(acc).map(([pid, a]) => {
     const v = { pid, name: players?.[pid]?.name || a.entry.name, rank: a.entry.rank, ...pick(a.entry), weeks: a.weeks,
-      retired: !last.entries?.[pid], joined: a.first !== s[0].date ? a.first : null, lastDate: a.lastDate };
+      retired: !last.entries?.[pid], joined: a.first !== s[0].date ? a.first : null, joinWeek: a.joinWeek, lastDate: a.lastDate };
     return computeRow(v, atkOf(v) + a.undone);
   });
 }
@@ -224,4 +226,123 @@ export function sameStatsGroups(items, get = (it, k) => it[k]) {
     groups.set(key, [...(groups.get(key) || []), it]);
   }
   return [...groups.values()].filter(g => g.length > 1);
+}
+
+/**
+ * Une dos jugadores (uno creado por un nombre mal leído): las entradas de `srcId` pasan a `dstId` en todos los
+ * registros. Si los dos aparecen en el mismo registro no se puede (serían dos personas): devuelve conflicts.
+ * Recalcula semanas y no hechos de las entradas de `dstId` cuyo registro anterior cambió de "nuevo" a "conocido",
+ * así quien quedó como nuevo por el nombre mal leído vuelve a contar el intervalo completo.
+ * @returns {{changed: object[], conflicts: string[]}} changed = registros modificados (copias) listos para guardar.
+ */
+export function mergePlayerSnapshots(snaps, srcId, dstId, dstName, perWeek = PER_WEEK) {
+  const all = sortSnapshots(snaps);
+  const conflicts = all.filter(s => s.entries?.[srcId] && s.entries?.[dstId]).map(s => s.date);
+  if (conflicts.length || srcId === dstId) return { changed: [], conflicts };
+  const before = new Map(all.map(s => [s.date, s]));
+  const after = all.map(s => {
+    if (!s.entries?.[srcId]) return s;
+    const entries = { ...s.entries };
+    entries[dstId] = { ...entries[srcId], name: dstName ?? entries[srcId].name };
+    delete entries[srcId];
+    return { ...s, entries };
+  });
+  const changed = new Set(after.filter((s, i) => s !== all[i]).map(s => s.date));
+  for (let i = 0; i < after.length; i++) {
+    const s = after[i], e = s.entries?.[dstId];
+    if (!e) continue;
+    const prevA = previousSnapshot(after, s), prevB = previousSnapshot(all, before.get(s.date));
+    const wasSrc = !!before.get(s.date).entries?.[srcId];
+    const knownNow = !!prevA?.entries?.[dstId], knownBefore = !!prevB?.entries?.[wasSrc ? srcId : dstId];
+    if (!prevA || !knownNow || knownBefore) continue;
+    // antes contaba como nuevo (semanas sugeridas, no hechos = 0) o como base desde la semana 1 por no tener
+    // registro anterior; ahora lo tiene: intervalo completo y diferencial contra ese registro
+    const { rebase, joinWeek, ...rest } = e;
+    const weeks = defaultWeeks(s.weekNo, prevA);
+    const delta = atkOf(e) - atkOf(prevA.entries[dstId]);
+    after[i] = { ...s, entries: { ...s.entries, [dstId]: { ...rest, weeks, ...(e.undoneManual ? {} : { undone: Math.max(0, perWeek * weeks - delta) }) } } };
+    changed.add(s.date);
+  }
+  return { changed: after.filter(s => changed.has(s.date)), conflicts: [] };
+}
+
+/** Semana de la temporada según los datos: quien hizo todos sus ataques marca la semana (63 ataques ÷ 9 = semana 7). */
+export function dataWeekNo(entries, perWeek = PER_WEEK) {
+  const max = topAttacks(Object.values(entries || {}).map(atkOf));
+  return perWeek && max ? Math.ceil(max / perWeek) : null;
+}
+
+/**
+ * Ataques del que más hizo, sin fiarse de una sola fila: el segundo valor más alto (con 2+ filas), porque un
+ * ícono leído como dígito ("57" en vez de "7") en una fila no debe inflar la semana.
+ */
+export function topAttacks(values) {
+  const v = values.filter(x => Number.isFinite(x)).sort((a, b) => b - a);
+  return v.length > 1 ? v[1] : v[0] ?? 0;
+}
+
+/**
+ * Semana sugerida para una carga con registro anterior: la que dicen los ataques si es mayor que la anterior
+ * (así no importa cuántas semanas se saltaron entre cargas), si no la que dice la fecha.
+ */
+export function suggestWeekNo(prev, date, byData) {
+  return byData && byData > (prev?.weekNo ?? 0) ? byData : nextWeekNo(prev, date);
+}
+
+/** Semana en que el jugador entró (o desde la que cuenta, si su base se rehízo), según su entrada en un registro. */
+export function joinWeekOf(e, snap, perWeek = PER_WEEK) {
+  if (e?.joinWeek != null) return e.joinWeek;
+  return Math.max(1, (snap.weekNo ?? 1) - entryWeeks(e, snap, perWeek) + 1);
+}
+
+/**
+ * Semana de entrada por defecto de alguien que no estaba en el registro anterior: el inicio del periodo (lo que le
+ * falte cuenta como no hecho). Si sus ataques no caben, la más tardía posible según ellos (como mínimo estuvo ahí).
+ * @returns {{week:number, forced:boolean, byAttacks:number}} byAttacks = sugerencia "entró cuando sus ataques lo dicen".
+ */
+export function defaultJoinWeek(atk, weekNo, prevWeekNo, perWeek = PER_WEEK) {
+  const start = (prevWeekNo ?? 0) + 1;
+  const byAttacks = Math.max(1, weekNo - Math.max(1, Math.ceil(atk / perWeek)) + 1);
+  return byAttacks < start ? { week: byAttacks, forced: true, byAttacks } : { week: Math.min(start, weekNo), forced: false, byAttacks };
+}
+
+/**
+ * Rehace los registros de una temporada con el acumulado del juego como verdad: N° de semana según los ataques
+ * (como mínimo el anterior + 1), semanas de cada jugador y no hechos automáticos. No borra nada. Respeta los no
+ * hechos editados a mano (undoneManual) y la semana de entrada marcada (joinWeek); a quien no la tiene se le deja
+ * la que tenía, como mínimo la que exigen sus ataques. Devuelve los registros que cambian, en orden.
+ */
+export function recalcSeason(snaps, season, perWeek = PER_WEEK) {
+  const s = sortSnapshots(snaps).filter(x => x.season === season);
+  const out = [];
+  let prev = null;
+  for (const snap of s) {
+    const dw = dataWeekNo(snap.entries, perWeek);
+    const weekNo = Math.min(60, Math.max((prev?.weekNo ?? 0) + 1, dw ?? snap.weekNo ?? 1));
+    const interval = weekNo - (prev?.weekNo ?? 0);
+    const entries = {};
+    for (const [pid, e] of Object.entries(snap.entries || {})) {
+      const p = e.rebase ? null : prev?.entries?.[pid];
+      const delta = atkOf(e) - atkOf(p);
+      let weeks, joinWeek = e.joinWeek;
+      if (p) weeks = interval;
+      else if (e.rebase) weeks = weekNo; // base rehecha: toda la temporada
+      else {
+        // sin registro anterior (base, base rehecha o nuevo): desde su semana de entrada
+        const need = perWeek ? Math.ceil(atkOf(e) / perWeek) : 1;
+        const had = e.joinWeek != null ? weekNo - e.joinWeek + 1 : entryWeeks(e, snap, perWeek);
+        weeks = Math.min(weekNo, Math.max(1, need, had));
+        if (joinWeek != null) joinWeek = weekNo - weeks + 1;
+      }
+      const n = { ...e, weeks };
+      if (joinWeek != null) n.joinWeek = joinWeek;
+      if (!e.undoneManual) n.undone = Math.max(0, perWeek * weeks - delta);
+      entries[pid] = n;
+    }
+    const upd = { date: snap.date, season: snap.season, weekNo, possibleAttacks: perWeek * interval, entries };
+    const same = JSON.stringify(upd) === JSON.stringify({ date: snap.date, season: snap.season, weekNo: snap.weekNo, possibleAttacks: snap.possibleAttacks, entries: snap.entries });
+    if (!same) out.push(upd);
+    prev = upd;
+  }
+  return out;
 }

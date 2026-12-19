@@ -79,6 +79,7 @@ class LocalStore {
     const pid = p.id || rid(); const { id: _, ...data } = p;
     this.db.clans[id].players[pid] = { aliases: [], active: true, ...data }; this._save(); return pid;
   }
+  async deletePlayer(id, pid) { delete this.db.clans[id].players[pid]; this._save(); }
   async listSnapshots(id) { return Object.values(this.db.clans[id].snapshots); }
   async saveSnapshot(id, snap) { this.db.clans[id].snapshots[snap.date] = snap; this._save(); }
   async deleteSnapshot(id, date) { delete this.db.clans[id].snapshots[date]; this._save(); }
@@ -410,6 +411,7 @@ export class FirebaseStore {
     await setDoc(ref, data, { merge: true });
     return ref.id;
   }
+  deletePlayer(id, pid) { return this.F.deleteDoc(this._d('clans', id, 'players', pid)); }
   async listSnapshots(id) {
     const s = await this.F.getDocs(this._c('clans', id, 'snapshots'));
     return s.docs.map(d => d.data());
