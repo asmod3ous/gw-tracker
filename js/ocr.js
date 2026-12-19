@@ -2,6 +2,7 @@
 // Pasada 1: imagen completa para ubicar columnas y filas.
 // Pasada 2: recorte de cada celda (nombre, ataque, defensa) a escala uniforme.
 import { readCore } from './ocr-core.js';
+import { getPaddle, canvasPixels } from './paddle.js';
 
 let workerPromise = null;
 let scriptPromise = null;
@@ -89,12 +90,17 @@ export function browserInfo() {
 export async function readScreenshot(file, onStatus = () => {}) {
   statusCb = onStatus;
   const img = await loadImage(file);
-  const worker = await getWorker();
+  const [worker, paddle] = await Promise.all([getWorker(), getPaddle(onStatus)]);
   const env = {
     width: img.width, height: img.height,
     prepare: (sx, sy, sw, sh, scale, mode) => prepare(img, sx, sy, sw, sh, scale, mode),
     thumb: (regions, S) => thumbnail(img, regions, S),
   };
+  if (paddle) {
+    // nombres y celdas de números con PaddleOCR (lee mejor latino, CJK y símbolos; ver ocr-core.js pickName/pickCell)
+    env.recognizeName = (sx, sy, sw, sh, k) => paddle.rec(canvasPixels(prepare(img, sx, sy, sw, sh, k, 'default').input));
+    env.recognizeCell = (sx, sy, sw, sh, k) => paddle.lines(canvasPixels(prepare(img, sx, sy, sw, sh, k, 'default').input));
+  }
   const res = await readCore(env, worker, onStatus, ['default', 'filter', 'raw']);
   res.rows.forEach(r => { r.source = file.name; });
   res.diag = { ...res.diag, file: file.name || '', type: file.type, bytes: file.size };

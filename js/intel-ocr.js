@@ -2,6 +2,7 @@
 // Usa su propio worker de Tesseract con chino simplificado además de inglés y coreano,
 // porque los nombres de los rivales suelen venir en esos alfabetos. Se carga solo al leer una captura.
 import { readMapCore, readDuelCore, findTowerRings, detectZone } from './intel-core.js';
+import { getPaddle } from './paddle.js';
 
 let workerPromise = null;
 function loadTesseract() {
@@ -36,9 +37,10 @@ async function loadImage(file) {
   catch { throw new Error('No pude abrir la imagen (formato no compatible, por ejemplo HEIC). Usa una captura PNG o JPG.'); }
 }
 
-function makeEnv(img, worker) {
+function makeEnv(img, worker, paddle) {
   const canvas = document.createElement('canvas');
   return {
+    ...(paddle ? { recognizeRec: im => paddle.rec({ ...im, channels: 4 }) } : {}),
     width: img.width, height: img.height,
     pixels(sx, sy, sw, sh, scale) {
       sx = Math.max(0, Math.round(sx)); sy = Math.max(0, Math.round(sy));
@@ -88,16 +90,16 @@ export async function compressImage(fileOrBitmap, { maxWidth = 1600, maxChars = 
 /** Lee el mapa de una zona: {towers:[{x,y,name,conf}], image (data URL comprimido)}. */
 export async function readMap(file, onStatus = () => {}) {
   const img = await loadImage(file);
-  const worker = await getWorker(onStatus);
-  const r = await readMapCore(makeEnv(img, worker), onStatus);
+  const [worker, paddle] = await Promise.all([getWorker(onStatus), getPaddle(onStatus)]);
+  const r = await readMapCore(makeEnv(img, worker, paddle), onStatus);
   return { ...r, image: await compressImage(img, { maxWidth: 1400, maxChars: 600000 }) };
 }
 
 /** Lee una pantalla de duelo: {defender, defenderAlts, attacker, image}. */
 export async function readDuel(file, onStatus = () => {}) {
   const img = await loadImage(file);
-  const worker = await getWorker(onStatus);
-  const r = await readDuelCore(makeEnv(img, worker), onStatus);
+  const [worker, paddle] = await Promise.all([getWorker(onStatus), getPaddle(onStatus)]);
+  const r = await readDuelCore(makeEnv(img, worker, paddle), onStatus);
   return { ...r, image: await compressImage(img) };
 }
 
@@ -114,8 +116,8 @@ export async function readAny(file, onStatus = () => {}) {
   ctx.drawImage(img, 0, 0, c.width, c.height);
   const px = ctx.getImageData(0, 0, c.width, c.height).data;
   const isMap = detectZone(px, c.width, c.height, 4) && findTowerRings(px, c.width, c.height, 4).length >= 3;
-  const worker = await getWorker(onStatus);
-  const env = makeEnv(img, worker);
+  const [worker, paddle] = await Promise.all([getWorker(onStatus), getPaddle(onStatus)]);
+  const env = makeEnv(img, worker, paddle);
   if (isMap) return { kind: 'map', ...(await readMapCore(env, onStatus)), image: await compressImage(img, { maxWidth: 1400, maxChars: 600000 }) };
   return { kind: 'duel', ...(await readDuelCore(env, onStatus)), image: await compressImage(img) };
 }

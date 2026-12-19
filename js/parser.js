@@ -223,6 +223,7 @@ export function mergeRows(rowLists, sameKey = r => normalizeName(r.name)) {
 export function normalizeName(s) {
   return (s || '').normalize('NFKD').toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, '')
+    .replace(/rn/g, 'm') // "rn" pegadas se leen como "m" (3rn1n3n / 3m1n3n)
     .replace(/0/g, 'o').replace(/[1l|i]/g, 'i').replace(/5/g, 's').replace(/8/g, 'b');
 }
 
@@ -237,7 +238,8 @@ export function parseStatCell(text) {
   // Respaldo: si el OCR no reconoció las palabras (Wins/Draw/Losses) pero hay 3 líneas con número,
   // el orden en el juego es siempre Victorias, Empates, Derrotas (de arriba abajo).
   if (Object.values(out).some(v => v == null)) {
-    const nums = lines.map(l => { const m = l.match(/([0-9OoIl|]{1,3})\s*[A-Za-z(][^0-9]*$/); return m ? toInt(m[1]) : null; }).filter(v => v != null);
+    // (?<![A-Za-z]): que la "o" de un "Losses" sin número no cuente como 0
+    const nums = lines.map(l => { const m = l.match(/(?<![A-Za-z])([0-9OoIl|]{1,3})\s*[A-Za-z(][^0-9]*$/); return m ? toInt(m[1]) : null; }).filter(v => v != null);
     if (nums.length === 3) ['w', 'd', 'l'].forEach((k, i) => { if (out[k] == null) out[k] = nums[i]; });
   }
   return out;
@@ -245,9 +247,10 @@ export function parseStatCell(text) {
 
 /**
  * Combina la lectura global (pasada 1) con la lectura por celda (pasada 2).
- * La pasada 2 gana cuando existe; si ambas leen y difieren, se marca.
+ * La pasada 2 gana cuando existe; si ambas leen y difieren, se marca (salvo que la celda venga `trusted`:
+ * leída línea por línea por PaddleOCR con buena confianza).
  */
-export function refineRow(row, { nameText, nameConf, offText, defText }) {
+export function refineRow(row, { nameText, nameConf, offText, defText, trusted = {} }) {
   const r = { ...row, off: { ...row.off }, def: { ...row.def } };
   const nm = cleanName(nameText || '');
   if (nm && (nameConf ?? 0) >= (row.nameConf ?? 0) - 5) { r.name = nm; r.nameConf = Math.round(nameConf ?? 0); }
@@ -257,7 +260,7 @@ export function refineRow(row, { nameText, nameConf, offText, defText }) {
     const c = parseStatCell(txt);
     for (const k of ['w', 'd', 'l']) {
       if (c[k] == null) continue;
-      if (r[side][k] != null && r[side][k] !== c[k]) conflicts.push(`${side === 'off' ? 'Ataque' : 'Defensa'} ${k.toUpperCase()}: ${r[side][k]} vs ${c[k]}`);
+      if (r[side][k] != null && r[side][k] !== c[k] && !trusted[side]) conflicts.push(`${side === 'off' ? 'Ataque' : 'Defensa'} ${k.toUpperCase()}: ${r[side][k]} vs ${c[k]}`);
       r[side][k] = c[k];
     }
   }

@@ -1,6 +1,6 @@
 // Núcleo del OCR, sin DOM: recibe un "entorno" (imagen + cómo recortarla) y un worker de Tesseract.
 // Lo usan el navegador (ocr.js) y las pruebas en Node.
-import { parseScreenshot, refineRow, correctedScale } from './parser.js';
+import { parseScreenshot, refineRow, correctedScale, parseStatCell } from './parser.js';
 
 const completeRow = r => r.name && ['off', 'def'].every(s => ['w', 'd', 'l'].every(k => r[s][k] != null));
 const completeness = rows => (rows.length ? rows.filter(completeRow).length / rows.length : 0);
@@ -17,6 +17,37 @@ async function pass1(env, worker, S, mode) {
   const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines));
   const parsed = parseScreenshot(lines, full.width, full.height);
   return { ...parsed, S, lines: lines.length };
+}
+
+const HANGUL = /\p{Script=Hangul}/u;
+const mostlyHangul = s => { const c = [...String(s || '').replace(/\s+/g, '')]; return c.length > 0 && c.filter(x => HANGUL.test(x)).length >= c.length / 2; };
+const nameArgs = (reg, S, k) => [reg.x / S, reg.y / S, reg.w / S, reg.h / S, k];
+/**
+ * Elige entre la lectura del nombre de Tesseract y la de PaddleOCR (paddle-rec.js). Paddle lee mucho mejor latino,
+ * chino, japonés y símbolos (Ivich/lvich, 3rn1n3n/3m1n3n, letras finales perdidas), pero no trae hangul:
+ * si Tesseract ve coreano, se queda Tesseract.
+ */
+export function pickName(tess, pad) {
+  if (!pad?.text) return tess;
+  if (mostlyHangul(tess.text) && (tess.confidence ?? 0) >= 50) return tess;
+  if (pad.confidence >= 80 || pad.confidence >= (tess.confidence ?? 0)) return { text: pad.text, confidence: pad.confidence };
+  return tess;
+}
+
+/**
+ * Celda de estadísticas: Tesseract confunde "2 Draw(s)" con "20raw(s)" o "2 Losses" con "2105565";
+ * la lectura línea por línea de Paddle se usa si saca al menos tantos números como la de Tesseract.
+ */
+export function pickCell(tess, pad) {
+  if (!pad?.text) return { text: tess, trusted: false };
+  const p = parseStatCell(pad.text), t = parseStatCell(tess);
+  const n = c => Object.values(c).filter(v => v != null).length;
+  if (n(p) === 0) return { text: tess, trusted: false };
+  // por línea: lo que leyó Paddle y, si le faltó alguna, lo de Tesseract
+  const v = k => p[k] ?? t[k];
+  const text = ['w', 'd', 'l'].every(k => v(k) != null) ? `${v('w')} Wins\n${v('d')} Draw(s)\n${v('l')} Losses` : pad.text;
+  // las 3 líneas leídas con seguridad: si la pasada 1 dice otra cosa, la equivocada es la pasada 1
+  return { text, trusted: n(p) === 3 && pad.confidence >= 90 };
 }
 
 /** Una lectura completa con un modo de preprocesado; ajusta la escala si el texto sale muy grande o muy pequeño. */
@@ -47,11 +78,20 @@ async function readOnce(env, worker, onStatus, mode) {
     const k = (48 / row.textHeight) * S; // escala para que el texto mida ~48px
     const crop = reg => env.prepare(reg.x / S, reg.y / S, reg.w / S, reg.h / S, k, mode).input;
     await worker.setParameters({ tessedit_pageseg_mode: '7' });
-    const n = (await worker.recognize(crop(row.regions.name))).data;
+    let n = (await worker.recognize(crop(row.regions.name))).data;
+    if (env.recognizeName) n = pickName(n, await env.recognizeName(...nameArgs(row.regions.name, S, k)));
     await worker.setParameters({ tessedit_pageseg_mode: '6' });
-    const o = (await worker.recognize(crop(row.regions.off))).data.text;
-    const d = (await worker.recognize(crop(row.regions.def))).data.text;
-    const r = refineRow(row, { nameText: n.text, nameConf: n.confidence, offText: o, defText: d });
+    let o = (await worker.recognize(crop(row.regions.off))).data.text;
+    let d = (await worker.recognize(crop(row.regions.def))).data.text;
+    const trusted = {};
+    if (env.recognizeCell) {
+      for (const side of ['off', 'def']) {
+        const c = pickCell(side === 'off' ? o : d, await env.recognizeCell(...nameArgs(row.regions[side], S, k)));
+        if (side === 'off') o = c.text; else d = c.text;
+        trusted[side] = c.trusted;
+      }
+    }
+    const r = refineRow(row, { nameText: n.text, nameConf: n.confidence, offText: o, defText: d, trusted });
     r.thumb = env.thumb?.(row.regions, S);
     delete r.regions;
     out.push(r);

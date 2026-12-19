@@ -15,17 +15,37 @@ const fmtDate = ms => ms ? new Date(ms).toISOString().slice(0, 10) : '';
 /** Estado de la pestaña (vive mientras la app esté abierta). */
 const S = { clanId: null, gwars: [], gid: null, zones: {}, reports: [], pending: null, edit: null, open: null , images: {} };
 
-/** Reutiliza los ids de las torres anteriores cuando el nombre coincide (para no perder los duelos ya asociados). */
+/**
+ * Reutiliza los ids de las torres anteriores (para no perder los duelos ya asociados): primero por nombre (o por
+ * alguna de sus lecturas alternativas) y, si no, por posición en el mapa, porque las torres no se mueven. Así se
+ * puede volver a subir un mapa leído con nombres malos y los duelos siguen en su torre.
+ */
 export function keepTowerIds(newTowers, oldTowers = []) {
   const used = new Set();
-  return newTowers.map(tw => {
+  const byName = newTowers.map(tw => {
     let best = null, score = 0;
     for (const o of oldTowers) {
-      if (used.has(o.id) || !o.name || !tw.name) continue;
-      const s = similarity(tw.name, o.name);
-      if (s >= minScore(o.name) && s > score) { best = o; score = s; }
+      if (used.has(o.id) || !tw.name) continue;
+      for (const on of [o.name, ...(o.alts || [])]) for (const nn of [tw.name, ...(tw.alts || [])]) {
+        if (!on || !nn) continue;
+        const s = similarity(nn, on);
+        if (s >= minScore(on) && s > score) { best = o; score = s; }
+      }
     }
     if (best) used.add(best.id);
+    return best;
+  });
+  return newTowers.map((tw, i) => {
+    let best = byName[i];
+    if (!best && tw.x != null) {
+      let d = 0.03; // ~3% del ancho/alto de la captura
+      for (const o of oldTowers) {
+        if (used.has(o.id) || o.x == null || !!o.stronghold !== !!tw.stronghold) continue;
+        const dd = Math.hypot(o.x - tw.x, o.y - tw.y);
+        if (dd < d) { d = dd; best = o; }
+      }
+      if (best) used.add(best.id);
+    }
     return { id: best?.id || tw.id || rid(), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) };
   });
 }
@@ -166,7 +186,7 @@ function bindUpload(ctx) {
         else {
           const it = { kind: 'duel', defender: r.defender || '', alts: r.defenderAlts || [], attacker: r.attacker || '', image: r.image, notes: '', file: files[i].name || '' };
           const m = matchTower(defenderReads(it), ZONES.map(z => ({ zone: z, towers: S.zones[z]?.towers || [] })));
-          items.push({ ...it, zone: m?.zone || '', towerId: m?.towerId || '', auto: !!m });
+          items.push({ ...it, zone: m?.zone || '', towerId: m?.towerId || '', auto: !!m, weak: !!m?.weak });
         }
       } catch (e) {
         console.error(e);
@@ -200,7 +220,7 @@ function rematchDuels() {
   for (const it of S.pending.items) {
     if (it.kind !== 'duel' || it.manual) continue;
     const m = matchTower(defenderReads(it), ZONES.map(z => ({ zone: z, towers: tz[z] })));
-    it.zone = m?.zone || ''; it.towerId = m?.towerId || ''; it.auto = !!m;
+    it.zone = m?.zone || ''; it.towerId = m?.towerId || ''; it.auto = !!m; it.weak = !!m?.weak;
   }
 }
 
@@ -242,7 +262,7 @@ function pendingHtml(ctx) {
         <td class="l"><input data-def="${i}" value="${esc(it.defender)}" maxlength="24" placeholder="${t('Nombre del defensor')}" style="width:150px" title="${t('Defensor (izquierda en la pantalla del duelo)')}"${altList(`dl-def-${i}`, it.alts, it.defender)}>
           <div class="muted small">${t('atacante')}: ${esc(it.attacker || '–')}</div></td>
         <td class="l"><select data-tower="${i}">${towerOptions(it.zone ? it.zone + '|' + it.towerId : '')}</select>
-          ${it.zone ? (it.auto && !it.manual ? `<span class="badge ok">${t('automático')}</span>` : '') : `<span class="badge warn">${t('elige la torre')}</span>`}</td>
+          ${it.zone ? (it.auto && !it.manual ? (it.weak ? `<span class="badge warn" title="${t('El nombre se parece solo en parte: revisa que sea la torre correcta')}">${t('probable')}</span>` : `<span class="badge ok">${t('automático')}</span>`) : '') : `<span class="badge warn">${t('elige la torre')}</span>`}</td>
         <td class="l"><input data-notes="${i}" value="${esc(it.notes)}" maxlength="300" placeholder="${t('Opcional: héroes, velocidad, etc.')}" style="width:220px"></td>
         <td><button data-drop="${i}">${t('Descartar')}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
     <div class="row" style="margin-top:12px"><button class="primary" id="iSave">${t('Guardar')}</button><button id="iCancel">${t('Cancelar')}</button><span id="iMsg" class="err-msg"></span></div></div>`;
