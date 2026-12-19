@@ -81,6 +81,6 @@ Pestaña **Info enemiga**: por cada GW (clan rival + N° de GW) se guardan los m
 
 ## Bot de Discord
 
-`bot/`: bot de Discord para la GW (crear GW con link público de 24 h 30 min, subir zonas y duelos con OCR, consultar torres como `/tower z1-10` y reservarlas con `/call`). Corre gratis y sin tarjeta en Cloudflare Workers; el OCR corre en GitHub Actions y las capturas se guardan en un canal privado de Discord, no en Firestore. Comparte los datos con *Info enemiga*. Puesta en marcha y comandos: [`bot/README.md`](bot/README.md).
+`bot/`: bot de Discord para la GW (crear GW con link público de 24 h 30 min, subir zonas y duelos con OCR, consultar torres como `/tower z1-10` y reservarlas con `/call`). Corre gratis y sin tarjeta en Cloudflare Workers; el OCR corre en GitHub Actions y las capturas se guardan en un canal privado de Discord, no en Firestore. Comparte los datos con *Info enemiga*. Puesta en marcha y comandos: [`bot/README.md`](bot/README.md). Página pública del bot para otros clanes (botón *Añadir a tu servidor*, guía de configuración y comandos en español e inglés): `bot.html`, enlazada desde el encabezado del sitio; la ayuda de cada comando sale de `bot/src/help.js`, la misma que muestra `/help`.
 
 - Numeración de torres (`js/towers.js`): `z1-1` es el bastión y el resto va por filas del mapa, de arriba abajo y de izquierda a derecha. *Info enemiga* muestra ese número en el mapa y en la lista para que coincida con el bot.

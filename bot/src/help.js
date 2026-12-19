@@ -1,5 +1,6 @@
 // Textos de /help: instalación paso a paso, resumen de comandos y la ayuda detallada de cada comando (es / en).
 const COLOR = 0x4f8cff, OK = 0x3ba55d;
+export const APP_ID = '1583854699453354174'; // Application ID del bot (público): link de invitación del sitio (bot.html)
 export const inviteUrl = appId => `https://discord.com/oauth2/authorize?client_id=${appId}&scope=bot+applications.commands&permissions=117760`;
 
 const INSTALL = {
@@ -7,7 +8,7 @@ const INSTALL = {
     `**1.** Invita el bot: [link de invitación](${link}) (necesitas *Gestionar servidor*).`,
     '**2.** Crea un canal de texto **privado** para las capturas (ej. `#gw-storage`). Ahí el bot guarda las imágenes de tu clan.',
     '**3.** En ese canal → *Editar canal* → *Permisos* → agrega el bot con: Ver canal, Enviar mensajes, Adjuntar archivos, Insertar enlaces y Leer el historial.',
-    '**4.** Busca el **código de tu clan** en el sitio de GW Tracker (*Código para invitar*, lo ve el dueño del clan).',
+    '**4.** Busca el **código de tu clan** en el sitio de GW Tracker: pestaña *Clan* → *Código para invitar*.',
     '**5.** Corre `/setup clan:<código> storage:#gw-storage`. El bot prueba que puede escribir en el canal.',
     '**6.** Espera la aprobación del dueño del bot. Después funcionan todos los comandos.',
     '_Para abrir `/create-war` y `/upload-zones` a un rol: Ajustes del servidor → Integraciones → el bot._']],
@@ -15,7 +16,7 @@ const INSTALL = {
     `**1.** Invite the bot: [invite link](${link}) (you need *Manage Server*).`,
     '**2.** Create a **private** text channel for screenshots (e.g. `#gw-storage`). The bot stores your clan\'s images there.',
     '**3.** In that channel → *Edit Channel* → *Permissions* → add the bot with: View Channel, Send Messages, Attach Files, Embed Links and Read Message History.',
-    '**4.** Get your **clan code** from the GW Tracker website (*invite code*, visible to the clan owner).',
+    '**4.** Get your **clan code** from the GW Tracker website: *Clan* tab → *Invite code*.',
     '**5.** Run `/setup clan:<code> storage:#gw-storage`. The bot checks it can post in the channel.',
     '**6.** Wait for the bot owner to approve your server. Then every command works.',
     '_To open `/create-war` and `/upload-zones` to a role: Server Settings → Integrations → the bot._']],
@@ -37,7 +38,7 @@ const USAGE = {
 };
 
 // [uso, descripción, ejemplos]
-const CMD = {
+export const CMD = {
   'create-war': {
     es: ['`/create-war enemy:<clan> [number:<n>]`', 'Crea una GW nueva contra ese clan y un **link público** (solo lectura, sin login) que dura **24 h 30 min**. Si no pones `number` usa el último + 1. Por defecto solo admins (*Gestionar servidor*).', ['`/create-war enemy:Rivales`', '`/create-war enemy:Rivales number:15`']],
     en: ['`/create-war enemy:<guild> [number:<n>]`', 'Creates a new war against that guild and a **public link** (read-only, no login) valid for **24h30m**. Without `number` it uses last + 1. Admins only by default (*Manage Server*).', ['`/create-war enemy:Rivals`', '`/create-war enemy:Rivals number:15`']] },
