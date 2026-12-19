@@ -11,6 +11,7 @@ import { verifyDiscord, api, editOriginal, storeFile, freshUrl, options, display
 import { Firestore } from '../lib/firestore.js';
 import { GW, ZONES, shareUrl, imgUrl, parseImgUrl } from '../lib/gw.js';
 import { parseTowerCode, towerCode } from '../../js/towers.js';
+import { helpEmbeds } from './help.js';
 
 const COLOR = 0x4f8cff, OK = 0x3ba55d, WARN = 0xf0b232, ERR = 0xed4245;
 const ts = (d, f = 'R') => `<t:${Math.floor(new Date(d).getTime() / 1000)}:${f}>`;
@@ -97,6 +98,7 @@ export async function handle(it, env, ctx, origin) {
       : 'This server is not linked to a clan yet. An admin can run `/setup clan:<clan code> storage:<private channel>`.');
     return { ...c, gw: new GW(c.fs, g.clanId), clanId: g.clanId, storage: g.storage };
   };
+  if (name === 'help') return json({ type: 4, data: { embeds: helpEmbeds(env.DISCORD_APP_ID, (o.language || it.locale || '').startsWith('es') ? 'es' : 'en', o.command), flags: EPHEMERAL } });
   if (['setup', 'servers', 'approve-server'].includes(name)) return admin(name, it, o, user, env, ctx, origin);
 
   switch (name) {
@@ -177,6 +179,21 @@ export async function handle(it, env, ctx, origin) {
       const rows = calls.map(c => ({ ...c, n: GW.towerN(zones, c.zone, c.towerId) || c.n })).sort((a, b) => a.zone.localeCompare(b.zone) || a.n - b.n)
         .map(c => `📌 **${towerCode(c.zone, c.n)}** ${md(c.name || '')} → ${md(c.user)} ${ts(c.at)}`);
       return { embeds: [{ color: COLOR, title: `Calls · ${warTitle(w)}`, description: clip(rows.join('\n') || '_No towers called._', 4000) }] };
+    });
+
+    case 'free': return deferred(it, env, ctx, async () => {
+      const { gw } = await C();
+      const w = await currentWar(gw);
+      const [zones, calls, reports] = await Promise.all([gw.zones(w.id), gw.calls(w.id), gw.reports(w.id)]);
+      const zs = o.zone ? [String(o.zone)] : ZONES;
+      const fields = zs.map(z => {
+        const zd = zones[z];
+        if (!zd) return { name: `Zone ${z}`, value: '_No map yet_' };
+        const free = zd.towers.filter(t => !calls.some(c => c.zone === z && c.towerId === t.id));
+        const rows = free.map(t => `${reports.some(r => r.zone === z && r.towerId === t.id) ? '✅' : '⬜'} \`${towerCode(z, t.n)}\` ${md(clip(t.name || '?', 24))}${t.stronghold ? ' ★' : ''}`);
+        return { name: `Zone ${z} · ${free.length}/${zd.towers.length} free`, value: clip(rows.join('\n') || '_All called_ 🎯', 1024) };
+      });
+      return { embeds: [{ color: COLOR, title: `Free towers · ${warTitle(w)}`, description: '✅ = has info · ⬜ = no info yet · `/call z1-5` to reserve', fields }] };
     });
 
     case 'upload-zones': {

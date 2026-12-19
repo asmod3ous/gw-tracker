@@ -2,10 +2,14 @@
 // default_member_permissions "32" = Manage Server: create-war y upload-zones quedan solo para admins por defecto;
 // se puede abrir a un rol en Ajustes del servidor → Integraciones → (el bot) sin tocar el código.
 const STR = 3, INT = 4, CH = 7, ATT = 11;
+export const HELP_TOPICS = ['create-war', 'upload-zones', 'zones', 'send-wardata', 'tower', 'call', 'uncall', 'calls', 'free', 'setup', 'servers', 'approve-server'];
 const war = { type: INT, name: 'war', description: 'GW number (default: the latest war)', min_value: 1, max_value: 9999 };
 const tower = (required = true) => ({ type: STR, name: 'tower', description: 'Tower code, e.g. z1-10 (zone 1, tower 10)', required, max_length: 8 });
 
 export const COMMANDS = [
+  { name: 'help', description: 'How to install and use the bot, or the help of one command', options: [
+    { type: STR, name: 'command', description: 'Show the detailed help of this command', choices: HELP_TOPICS.map(c => ({ name: '/' + c, value: c })) },
+    { type: STR, name: 'language', description: 'Language', choices: [{ name: 'English', value: 'en' }, { name: 'Español', value: 'es' }] }] },
   { name: 'create-war', description: 'Create a new Guild War and a public link valid for 24h30m', default_member_permissions: '32', options: [
     { type: STR, name: 'enemy', description: 'Enemy guild name', required: true, max_length: 40 },
     { type: INT, name: 'number', description: 'GW number (default: last + 1)', min_value: 1, max_value: 9999 }] },
@@ -22,6 +26,8 @@ export const COMMANDS = [
   { name: 'call', description: 'Call (reserve) a tower so nobody else attacks it', options: [tower(), { type: STR, name: 'note', description: 'Optional note', max_length: 100 }] },
   { name: 'uncall', description: 'Release a tower you called', options: [tower()] },
   { name: 'calls', description: 'List the called towers of the current war' },
+  { name: 'free', description: 'Towers not called yet, by zone', options: [
+    { type: INT, name: 'zone', description: 'Only this zone', choices: [1, 2, 3].map(z => ({ name: 'Zone ' + z, value: z })) }] },
   // otros servidores: vincular su clan (lo aprueba el dueño del bot desde su servidor)
   { name: 'setup', description: 'Link this server to your clan (needs the bot owner\'s approval)', default_member_permissions: '32', options: [
     { type: STR, name: 'clan', description: 'Clan invite code (shown on the website)', required: true, max_length: 40 },
