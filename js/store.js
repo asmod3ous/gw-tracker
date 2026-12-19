@@ -647,13 +647,15 @@ export class FirebaseStore {
     }
     return { names, owners, duplicates };
   }
-  async globalRole() {
-    if (this._g) return this._g;
-    const { getDoc } = this.F;
-    let error = null;
-    const safe = p => p.catch(e => { error = e.code || e.message; console.error('globalRole:', e); return null; });
-    const [a, v] = await Promise.all([safe(getDoc(this._d('admins', this.uid))), safe(getDoc(this._d('globalViewers', this.uid)))]);
-    return (this._g = { admin: !!a?.exists(), viewer: !!v?.exists(), error });
+  /** Se guarda la promesa (no solo el resultado) para que llamadas simultáneas al iniciar compartan una sola lectura. */
+  globalRole() {
+    return this._g ||= (async () => {
+      const { getDoc } = this.F;
+      let error = null;
+      const safe = p => p.catch(e => { error = e.code || e.message; console.error('globalRole:', e); return null; });
+      const [a, v] = await Promise.all([safe(getDoc(this._d('admins', this.uid))), safe(getDoc(this._d('globalViewers', this.uid)))]);
+      return { admin: !!a?.exists(), viewer: !!v?.exists(), error };
+    })();
   }
   async listAllClans() {
     const s = await this.F.getDocs(this._c('clans'));
