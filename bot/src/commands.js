@@ -6,6 +6,8 @@ const war = { type: INT, name: 'war', description: 'GW number (default: the late
 const tower = (required = true) => ({ type: STR, name: 'tower', description: 'Tower code, e.g. z1-10 (zone 1, tower 10)', required, max_length: 8 });
 
 export const COMMANDS = [
+  { name: 'help', description: 'How to install the bot in your server and use it', options: [
+    { type: STR, name: 'language', description: 'Language', choices: [{ name: 'English', value: 'en' }, { name: 'Español', value: 'es' }] }] },
   { name: 'create-war', description: 'Create a new Guild War and a public link valid for 24h30m', default_member_permissions: '32', options: [
     { type: STR, name: 'enemy', description: 'Enemy guild name', required: true, max_length: 40 },
     { type: INT, name: 'number', description: 'GW number (default: last + 1)', min_value: 1, max_value: 9999 }] },

@@ -128,6 +128,11 @@ const job = await fsx.get('botJobs/' + dispatched[0]);
 ok('el job guarda el token (no va al workflow)', job?.token === 'tok' + seq && job.kind === 'zones' && job.gid === war2.id);
 r = await cmd('upload-zones', { image1: 'x' }, { attachments: { x: { url: 'https://cdn.test/a.txt', filename: 'a.txt', content_type: 'text/plain' } } });
 ok('/upload-zones rechaza no-imágenes', r.res.data?.flags === 64);
+r = await cmd('help', { language: 'es' }, { guild: '77777' });
+ok('/help funciona sin vincular, en español, con el link', r.res.data.flags === 64 && /Instalar el bot/.test(JSON.stringify(r.res)) && JSON.stringify(r.res).includes('client_id=111'));
+r = await cmd('help');
+ok('/help en inglés por defecto', /Install the bot/.test(JSON.stringify(r.res)));
+
 // ---------- otros servidores ----------
 const ADM = String(1 << 5);
 r = await cmd('zones', {}, { guild: '55555' });

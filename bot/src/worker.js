@@ -97,6 +97,7 @@ export async function handle(it, env, ctx, origin) {
       : 'This server is not linked to a clan yet. An admin can run `/setup clan:<clan code> storage:<private channel>`.');
     return { ...c, gw: new GW(c.fs, g.clanId), clanId: g.clanId, storage: g.storage };
   };
+  if (name === 'help') return json({ type: 4, data: { embeds: helpEmbeds(env, (o.language || it.locale || '').startsWith('es') ? 'es' : 'en'), flags: EPHEMERAL } });
   if (['setup', 'servers', 'approve-server'].includes(name)) return admin(name, it, o, user, env, ctx, origin);
 
   switch (name) {
@@ -210,6 +211,46 @@ export async function handle(it, env, ctx, origin) {
     }
   }
   return reply('Unknown command.', null, true);
+}
+
+// ---------- /help: instalación paso a paso y uso (español o inglés según el idioma de Discord) ----------
+export const inviteUrl = appId => `https://discord.com/oauth2/authorize?client_id=${appId}&scope=bot+applications.commands&permissions=117760`;
+export function helpEmbeds(env, lang) {
+  const link = inviteUrl(env.DISCORD_APP_ID);
+  const T = lang === 'es' ? {
+    t1: '🛠️ Instalar el bot en tu servidor', d1: [
+      `**1.** Invita el bot: [link de invitación](${link}) (necesitas *Gestionar servidor*).`,
+      '**2.** Crea un canal de texto **privado** para las capturas (ej. `#gw-storage`). Ahí el bot guarda las imágenes de tu clan.',
+      '**3.** En ese canal → *Editar canal* → *Permisos* → agrega el bot con: Ver canal, Enviar mensajes, Adjuntar archivos, Insertar enlaces y Leer el historial.',
+      '**4.** Busca el **código de tu clan** en el sitio de GW Tracker (*Código para invitar*, lo ve el dueño del clan).',
+      '**5.** Corre `/setup clan:<código> storage:#gw-storage`. El bot prueba que puede escribir en el canal.',
+      '**6.** Espera la aprobación del dueño del bot. Después funcionan todos los comandos.',
+      '_Para abrir `/create-war` y `/upload-zones` a un rol: Ajustes del servidor → Integraciones → el bot._'],
+    t2: '⚔️ Uso en cada GW', d2: [
+      '`/create-war enemy:<clan>`: crea la GW y un link público por 24 h 30 min.',
+      '`/upload-zones`: sube los mapas de las zonas (1 a 3 capturas; la zona se detecta sola).',
+      '`/zones`: resumen por zona y el link público.',
+      '`/send-wardata image:<duelo>`: captura del duelo (VS), se asigna sola a la torre. Con `tower:z1-5` se guarda al instante.',
+      '`/tower z1-5`: info de la torre (z1-1 = bastión, luego por filas de arriba abajo).',
+      '`/call z1-5` · `/uncall z1-5` · `/calls`: reservar torres para no gastar fichas en torres muertas.',
+      '`war:` (opcional) es el número de una GW anterior; vacío = la GW actual.'] } : {
+    t1: '🛠️ Install the bot in your server', d1: [
+      `**1.** Invite the bot: [invite link](${link}) (you need *Manage Server*).`,
+      '**2.** Create a **private** text channel for screenshots (e.g. `#gw-storage`). The bot stores your clan\'s images there.',
+      '**3.** In that channel → *Edit Channel* → *Permissions* → add the bot with: View Channel, Send Messages, Attach Files, Embed Links and Read Message History.',
+      '**4.** Get your **clan code** from the GW Tracker website (*invite code*, visible to the clan owner).',
+      '**5.** Run `/setup clan:<code> storage:#gw-storage`. The bot checks it can post in the channel.',
+      '**6.** Wait for the bot owner to approve your server. Then every command works.',
+      '_To open `/create-war` and `/upload-zones` to a role: Server Settings → Integrations → the bot._'],
+    t2: '⚔️ Every GW', d2: [
+      '`/create-war enemy:<guild>`: creates the war and a public link valid for 24h30m.',
+      '`/upload-zones`: upload the zone maps (1 to 3 screenshots; the zone is detected automatically).',
+      '`/zones`: summary per zone and the public link.',
+      '`/send-wardata image:<duel>`: duel (VS) screenshot, matched to its tower automatically. With `tower:z1-5` it is saved instantly.',
+      '`/tower z1-5`: tower info (z1-1 = stronghold, then by rows from top to bottom).',
+      '`/call z1-5` · `/uncall z1-5` · `/calls`: reserve towers so nobody wastes attacks on dead towers.',
+      '`war:` (optional) is the number of an older war; empty = the current war.'] };
+  return [{ color: COLOR, title: T.t1, description: T.d1.join('\n') }, { color: OK, title: T.t2, description: T.d2.join('\n') }];
 }
 
 // ---------- otros servidores: /setup (su admin) y /servers, /approve-server (dueño del bot, en el servidor de casa) ----------
