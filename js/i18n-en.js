@@ -202,6 +202,7 @@ export const EN = {
   'Hay {n} fila(s) sin nombre: escríbelo o elige el jugador.': 'There are {n} row(s) without a name: type it or choose the player.',
   'Dos filas nuevas tienen el mismo nombre: se crearían jugadores duplicados.': 'Two new rows have the same name: duplicate players would be created.',
   '{n} jugador(es) tienen números menores que en el registro anterior ({who}). Los acumulados de la temporada no pueden bajar: casi siempre es un error de lectura o de captura. ¿Guardar igual?': '{n} player(s) have lower numbers than in the previous record ({who}). Season totals cannot go down: it is almost always a reading or screenshot error. Save anyway?',
+  'Ninguna fila tiene avisos.': 'No row has warnings.', 'Solo las que tienen avisos ({n} de {m})': 'Only those with warnings ({n} of {m})', 'Ataque': 'Attack', 'Defensa': 'Defense', 'Quitar fila': 'Remove row',
   'Recalcular temporada': 'Recalculate season', 'Desde sem.': 'Since wk.', 'Desde sem. ': 'Since wk. ', 'La temporada ya cuadra: no hay nada que recalcular.': 'The season already adds up: nothing to recalculate.',
   'Recalcular {n} registro(s) de la temporada con los ataques del juego. No se borra nada y se respetan los no hechos editados a mano.': 'Recalculate {n} record(s) of the season from the game\'s attacks. Nothing is deleted and manually edited undone values are kept.',
   'N° de semana:': 'Week No.:', 'No hechos (temporada):': 'Undone (season):', 'Temporada recalculada: {n} registro(s) actualizados.': 'Season recalculated: {n} record(s) updated.',

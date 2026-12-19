@@ -502,22 +502,36 @@ function renderReview() {
   const fewAtk = R.items.filter(it => it.undone == null && autoWeeks(it, prev).suspect).length;
   const newcomers = prev ? R.items.filter(it => !prev.entries?.[it.playerId]).length : 0;
   const dateGap = prev ? weeksBetween(prev.date, R.date) : null;
-  const rows = R.items.map((it, i) => {
+  // una tarjeta por fila: se lee bien en celular y en pantallas angostas (grilla que se acomoda al ancho)
+  const cards = R.items.map((it, i) => {
     const iss = reviewIssues(it, prev);
     const p = prev?.entries?.[it.playerId];
     const cls = iss.some(x => x[0] === 'bad') ? 'err' : iss.some(x => x[0] === 'warn') ? 'flag' : '';
-    const num = k => `<td><input type="number" min="0" data-i="${i}" data-k="${k}" value="${it[k] ?? ''}">` +
-      (p ? `<span class="prev">antes ${p[k] ?? 0} · Δ ${(it[k] ?? 0) - (p[k] ?? 0)}</span>` : '') + `</td>`;
-    return `<tr class="${cls}">
-      <td class="l">${it.thumb ? `<img class="thumb" src="${it.thumb}" alt="">` : ''}</td>
-      <td class="l"><input class="name" data-i="${i}" data-k="name" value="${esc(it.name)}"><span class="prev">OCR: ${esc(it.ocrName)}</span></td>
-      <td class="l"><select data-i="${i}" data-k="playerId">${opts(it.playerId)}</select></td>
-      <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
-      <td><input type="number" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" style="width:50px;${autoWeeks(it, prev).suspect && it.undone == null ? 'border-color:#d29922' : ''}" title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></td>
-      ${KEYS.map(num).join('')}
-      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}${p ? ` <button data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>` : ''}${joinCell(it, i, prev)}${it.maybeId ? ` <button data-assign="${i}">Es ${esc(it.maybe)}</button>` : ''}</td>
-      <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
+    if (R.onlyIssues && !cls) return '';
+    const num = (k, lab) => `<label class="n"><span>${lab}</span><input type="number" inputmode="numeric" min="0" data-i="${i}" data-k="${k}" value="${it[k] ?? ''}">` +
+      (p ? `<span class="prev" title="antes ${p[k] ?? 0}">Δ ${(it[k] ?? 0) - (p[k] ?? 0)} <i>antes ${p[k] ?? 0}</i></span>` : '') + `</label>`;
+    const j = isFresh(it, prev) ? joinInfo(it, prev) : null;
+    return `<article class="rc ${cls}">
+      ${it.thumb ? `<img class="thumb" src="${it.thumb}" alt="">` : ''}
+      <div class="rc-id">
+        <label class="f">Nombre<input class="name" data-i="${i}" data-k="name" value="${esc(it.name)}"><span class="prev">OCR: ${esc(it.ocrName)}</span></label>
+        <label class="f">Jugador<select data-i="${i}" data-k="playerId">${opts(it.playerId)}</select></label>
+        <button class="danger del" data-del="${i}" title="Quitar fila" aria-label="Quitar fila">✕</button>
+      </div>
+      <div class="rc-nums">
+        <div class="grp"><b>Ataque</b>${num('ow', 'W')}${num('od', 'D')}${num('ol', 'L')}</div>
+        <div class="grp"><b>Defensa</b>${num('dw', 'W')}${num('dd', 'D')}${num('dl', 'L')}</div>
+      </div>
+      <div class="rc-meta">
+        <label class="f">Rango<input type="number" inputmode="numeric" data-i="${i}" data-k="rank" value="${it.rank ?? ''}"></label>
+        <label class="f">No hechos<input type="number" inputmode="numeric" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" ${autoWeeks(it, prev).suspect && it.undone == null ? 'class="dubious"' : ''} title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></label>
+        ${j ? `<label class="f join">Desde sem.<input type="number" inputmode="numeric" min="1" max="${R.weekNo}" data-i="${i}" data-k="joinWeek" value="${j.set ? j.week : ''}" placeholder="${j.week}" title="Semana en que entró al clan. Vacío = ${j.week}${j.forced ? ' (lo mínimo según sus ataques)' : ' (inicio del periodo: lo que falte cuenta como no hecho)'}"></label>` : ''}
+      </div>
+      <div class="rc-iss">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}</div>
+      <div class="rc-act">${p ? `<button class="sm" data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>` : ''}${j && j.byAttacks !== j.week ? `<button data-join="${i}" title="Marca que entró cuando sus ataques lo indican: sin no hechos antes de esa semana">Entró en sem. ${j.byAttacks}</button>` : ''}${it.maybeId ? `<button data-assign="${i}">Es ${esc(it.maybe)}</button>` : ''}</div>
+    </article>`;
   }).join('');
+  const nIssues = R.items.filter(it => reviewIssues(it, prev).some(x => x[0] !== 'ok')).length;
   main().innerHTML = `<div class="card">
     <h2>Revisar antes de guardar</h2>
     ${R.warnings.map(w => `<p class="err-msg">${esc(w)}</p>`).join('')}
@@ -533,18 +547,16 @@ function renderReview() {
     ${R.weekGuessed ? `<p class="muted">Semana estimada con el máximo de ataques de las capturas (${R.maxAtk} ÷ ${R.perWeek}). Corrígela si no es la semana real.</p>` : ''}
     ${prev && !R.weekManual && !R.newSeason && R.weekNo === R.weekByData && R.weekNo !== nextWeekNo(prev, R.date) ? `<p class="muted">Semana según los ataques: quien hizo todos tiene ${R.maxAtk} (${R.maxAtk} ÷ ${R.perWeek} → semana ${R.weekNo}). Por la fecha sería la ${nextWeekNo(prev, R.date)}. Corrígela si no es la semana real.</p>` : ''}
     ${R.weekNo - (prev?.weekNo ?? 0) < 1 ? `<p class="err-msg">La semana debe ser mayor que la del registro anterior (${prev?.weekNo}).</p>` : ''}
-    ${prev && dateGap != null && dateGap !== R.weekNo - (prev.weekNo ?? 0) ? `<p class="err-msg">Entre ${esc(prev.date)} y ${esc(R.date)} hay ${dateGap} semana(s), pero esta carga suma ${R.weekNo - (prev.weekNo ?? 0)}. Si te falta una semana de capturas, pon el número de semana real: el periodo cubrirá las semanas sin capturas y las fichas cuadrarán.</p>` : ''}
+    ${prev && dateGap != null && dateGap !== R.weekNo - (prev.weekNo ?? 0) && (R.weekManual || R.weekNo !== R.weekByData) ? `<p class="err-msg">Entre ${esc(prev.date)} y ${esc(R.date)} hay ${dateGap} semana(s), pero esta carga suma ${R.weekNo - (prev.weekNo ?? 0)}. Si te falta una semana de capturas, pon el número de semana real: el periodo cubrirá las semanas sin capturas y las fichas cuadrarán.</p>` : ''}
     ${prev && R.weekNo - (prev.weekNo ?? 0) > 1 ? `<p class="badge warn">Esta carga cubre ${R.weekNo - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${R.weekNo}): fichas posibles ${R.perWeek} × ${R.weekNo - (prev.weekNo ?? 0)}.</p>` : ''}
     ${R.items.length >= 6 && fewAtk >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${fewAtk} jugadores tienen muy pocos ataques para el periodo. Si en el juego tienen más, el OCR perdió dígitos o la captura no es de la pestaña Current Season (2 o 3 ataques es lo de una sola guerra): compara cada uno con su miniatura antes de guardar.</p>` : ''}
     ${R.items.length >= 6 && newcomers >= Math.max(3, R.items.length * 0.25) ? `<p class="err-msg">${newcomers} filas no se reconocieron como jugadores del registro anterior. Puede que los nombres estén mal leídos: asígnalos en la columna "Jugador" para no crear jugadores duplicados.</p>` : ''}
     ${badPrev.length ? `<p class="err-msg">${badPrev.length} jugador(es) no cuadran con el registro anterior (${esc(badPrev.slice(0, 8).map(i => i.name).join(', '))}). Si ese registro estaba mal leído, usa esta carga como su nueva base: el registro anterior no se borra. <button id="rebaseAll">Usar como base para esos ${badPrev.length}</button></p>` : ''}
     ${missing.length ? `<p class="badge warn">No aparecen en estas capturas y se marcarán como retirados: ${missing.map(esc).join(', ')}</p>` : ''}
   </div>
-  <div class="card tablewrap"><table>
-    <thead><tr><th></th><th class="l">Nombre</th><th class="l">Jugador</th><th>Rango</th><th>No hechos</th>
-      <th colspan="3" class="grp">Ataque W / D / L</th><th colspan="3" class="grp">Defensa W / D / L</th><th class="l">Revisar</th><th></th></tr></thead>
-    <tbody>${rows}</tbody></table></div>
-  <div class="row"><button class="primary" id="save">Guardar ${R.items.length} jugadores</button><button id="cancel">Descartar</button><span id="saveMsg"></span></div>`;
+  <div class="row rc-filter"><label><input type="checkbox" id="onlyIssues" ${R.onlyIssues ? 'checked' : ''}> ${t('Solo las que tienen avisos ({n} de {m})', { n: nIssues, m: R.items.length })}</label></div>
+  <div class="rcards">${cards || `<p class="muted">${t('Ninguna fila tiene avisos.')}</p>`}</div>
+  <div class="row savebar"><button class="primary" id="save">Guardar ${R.items.length} jugadores</button><button id="cancel">Descartar</button><span id="saveMsg"></span></div>`;
 
   main().onchange = e => {
     const t = e.target;
@@ -555,6 +567,7 @@ function renderReview() {
       return renderReview();
     }
     if (t.id === 'rSeason') { R.season = t.value.trim(); return renderReview(); }
+    if (t.id === 'onlyIssues') { R.onlyIssues = t.checked; return renderReview(); }
     if (t.id === 'rWeek') { R.weekNo = Math.max(1, +t.value | 0); R.weekGuessed = false; R.weekManual = true; return renderReview(); }
     if (t.dataset.i == null) return;
     const it = R.items[+t.dataset.i], k = t.dataset.k;
@@ -585,14 +598,6 @@ function assignItem(it, pid) {
   it.playerId = pid || ''; it.exact = true; it.rebase = false; it.joinWeek = null;
   if (pid) it.name = playerMap()[pid].name;
 }
-/** "Desde sem." de una fila sin registro anterior, con la sugerencia por ataques si es distinta. */
-function joinCell(it, i, prev) {
-  if (!isFresh(it, prev)) return '';
-  const j = joinInfo(it, prev);
-  return ` <label class="join">Desde sem. <input type="number" min="1" max="${state.review.weekNo}" data-i="${i}" data-k="joinWeek" value="${j.set ? j.week : ''}" placeholder="${j.week}" style="width:54px" title="Semana en que entró al clan. Vacío = ${j.week}${j.forced ? ' (lo mínimo según sus ataques)' : ' (inicio del periodo: lo que falte cuenta como no hecho)'}"></label>` +
-    (j.byAttacks !== j.week ? ` <button data-join="${i}" title="Marca que entró cuando sus ataques lo indican: sin no hechos antes de esa semana">Entró en sem. ${j.byAttacks}</button>` : '');
-}
-
 async function saveReview() {
   const R = state.review;
   const prev = prevSnapForReview();
