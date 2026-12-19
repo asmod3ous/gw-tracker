@@ -4,7 +4,7 @@ import { matchPlayer, similarity, minScore } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
 import { renderIntel, renderSharedIntel } from './intel.js';
 import { seasonTableImage, kpiCardImage, downloadCanvas, copyCanvas, canCopyImage, canShareFiles, shareCanvas, fileSlug } from './share-image.js';
-import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
+import { t, getLang, setLang, applyLang, observeLang, loadingHtml } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups } from './stats.js';
 
 // ---------- utilidades de UI ----------
@@ -1013,7 +1013,7 @@ async function reloadToAdmin() {
 // ---------- Admin global ----------
 async function renderAdmin() {
   main().onchange = main().onclick = null;
-  main().innerHTML = '<p class="muted">Cargando…</p>';
+  main().innerHTML = loadingHtml();
   const [viewers, users, clans] = await Promise.all([state.store.listGlobalViewers(), state.store.listUsers(), state.store.listAllClans()]);
   const stats = Object.fromEntries(await Promise.all(clans.map(async c => [c.id, await state.store.clanStats(c.id).catch(e => ({ error: e.code || e.message }))])));
   const byKey = {}; for (const c of clans) (byKey[clanKey(c.name)] ||= []).push(c.id);
@@ -1103,7 +1103,7 @@ async function renderAdmin() {
 // ---------- Pantalla pública (sin login) ----------
 async function renderPublic() {
   $('#tabs').hidden = true; $('#btnAuth').hidden = true; $('#clanSelect').hidden = true;
-  main().innerHTML = '<p class="muted">Cargando…</p>';
+  main().innerHTML = loadingHtml();
   try {
     const clans = (await state.store.listPublicClans()).sort((a, b) => a.name.localeCompare(b.name));
     main().innerHTML = `<p><a href="${esc(location.pathname)}">← Ir a la app</a></p>` + (clans.map(c => `<div class="card tablewrap"><h2>${esc(c.name)}</h2>

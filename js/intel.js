@@ -1,7 +1,7 @@
 // Pestaña "Info enemiga": por cada GW (clan rival + número) se suben las capturas del mapa de las 3 zonas
 // y las pantallas de duelo; cada duelo se asocia a la torre del rival que corresponde y después se consulta
 // qué torres ya tienen info.
-import { t, getLang } from './i18n.js';
+import { t, getLang, loadingHtml } from './i18n.js';
 import { matchTower } from './intel-core.js';
 import { similarity, minScore } from './match.js';
 
@@ -54,7 +54,7 @@ export async function renderIntel(ctx) {
   const { main, store, clan, canEdit, isOwner, uid } = ctx;
   if (S.clanId !== clan.id) Object.assign(S, { clanId: clan.id, gwars: [], gid: null, zones: {}, reports: [], pending: null, edit: null, open: null, images: {}, loaded: false });
   if (!S.loaded) {
-    main().innerHTML = `<p class="muted">${t('Cargando…')}</p>`;
+    main().innerHTML = loadingHtml();
     S.gwars = (await store.listGwars(clan.id)).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     S.loaded = true;
     if (!S.gid && S.gwars[0]) await loadGw(ctx, S.gwars[0].id);
@@ -417,7 +417,7 @@ function zoom(src) {
 // ---------- página pública (link compartido, solo lectura, sin login) ----------
 /** Muestra la GW de un link público ?g=código. */
 export async function renderSharedIntel({ main, store, code }) {
-  main().innerHTML = `<p class="muted">${t('Cargando…')}</p>`;
+  main().innerHTML = loadingHtml();
   const sh = await store.getShared(code).catch(e => { console.error(e); return null; });
   if (!sh || sh.expired) {
     main().innerHTML = `<div class="card"><h2>${t('Link no disponible')}</h2><p>${t(sh?.expired ? 'Este link venció. Pide uno nuevo a quien lo compartió.' : 'Este link no existe o se dejó de compartir.')}</p></div>`;
