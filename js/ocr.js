@@ -112,7 +112,7 @@ export async function readScreenshot(file, onStatus = () => {}) {
 function thumbnail(img, regions, S) {
   const x = regions.name.x / S, y = regions.off.y / S;
   const w = (regions.def.x + regions.def.w) / S - x, h = regions.off.h / S;
-  const scale = Math.min(1, 360 / w);
+  const scale = Math.min(1, 720 / w); // nítida en la tarjeta de revisión (ancho completo)
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
   c.getContext('2d').drawImage(img, x, y, w, h, 0, 0, c.width, c.height);

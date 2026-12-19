@@ -104,7 +104,7 @@ img.thumb[data-zoom] { cursor:zoom-in; }
 .rc { background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--line); border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:10px; min-width:0; }
 .rc.flag { border-left-color:var(--warn); }
 .rc.err { border-left-color:var(--bad); background:linear-gradient(90deg, rgba(229,83,75,.08), var(--panel) 40%); }
-.rc img.thumb { height:auto; width:100%; max-height:72px; object-fit:contain; object-position:left; background:#0b0f18; }
+.rc img.thumb { height:auto; width:100%; max-height:120px; object-fit:contain; object-position:left; background:#0b0f18; border-radius:6px; }
 .rc-id { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:8px; align-items:start; }
 .rc-id input.name, .rc-id select { width:100%; }
 .rc-id .del { margin-top:18px; min-width:40px; min-height:40px; }
