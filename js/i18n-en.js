@@ -44,6 +44,8 @@ export const EN = {
   'Torre': 'Tower',
   'Notas': 'Notes',
   'automático': 'automatic',
+  'probable': 'probable',
+  'El nombre se parece solo en parte: revisa que sea la torre correcta': 'The name only partly matches: check it is the right tower',
   'elige la torre': 'choose the tower',
   'Opcional: héroes, velocidad, etc.': 'Optional: heroes, speed, etc.',
   'Elige la zona de cada mapa.': 'Choose the zone of each map.',

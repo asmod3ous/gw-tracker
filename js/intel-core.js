@@ -157,10 +157,13 @@ export function maskToRgba(mask, W, H, pad = 16) {
 
 /** Limpia el texto que devuelve el OCR para un nombre de jugador (sin espacios ni signos sueltos en los bordes). */
 export function cleanName(s) {
-  const parts = String(s || '').replace(/[\s\u3000]+/g, '').split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+  const parts = String(s || '').replace(/[\s\u3000]+/g, '')
+    // Paddle lee a veces el ideograma 一 como raya
+    .replace(/(?<=\p{Script=Han})[—―－‐-](?=\p{Script=Han})/gu, '一')
+    .split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
   // el nombre es el trozo más largo; lo demás suelen ser bordes de íconos leídos como signos
   let best = parts.reduce((a, b) => b.length > a.length ? b : a, '');
-  best = best.replace(/(?<=[A-Za-z0-9])[一ー]+$/u, ''); // raya del borde leída como 一 tras un nombre latino
+  best = best.replace(/(?<=[A-Za-z0-9])[一ー二]+$/u, ''); // raya del borde leída como 一 tras un nombre latino
   return best.slice(0, 24);
 }
 
@@ -169,24 +172,34 @@ export const DUEL_RANK_RE = /S\s*[.,]?\s*R\s*a\s*n\s*k/i;
 
 /**
  * Empareja los nombres leídos en un duelo con las torres de la GW.
+ * Si ninguna torre pasa el umbral normal, acepta la más parecida como `weak` (probable) cuando se parece al menos
+ * a la mitad y ninguna otra torre le hace competencia: con nombres CJK cortos una sola letra mal leída baja mucho
+ * el puntaje (2 de 3 = 0.67), pero entre ~30 torres rara vez hay dos que compartan letras.
  * @param {string[]} names  lecturas del nombre del defensor (la elegida y las alternativas)
  * @param {{zone:string, towers:{id:string,name:string}[]}[]} zones
- * @returns {{zone:string, towerId:string, name:string, score:number, read:string}|null}
+ * @returns {{zone:string, towerId:string, name:string, score:number, read:string, weak?:boolean}|null}
  */
 export function matchTower(names, zones) {
   let best = null;
+  const per = new Map(); // mejor puntaje por torre
   for (const read of names) {
     if (!read) continue;
     for (const z of zones) for (const t of z.towers || []) {
       // el nombre (corregido a mano si hizo falta) y las otras lecturas del OCR de esa torre
       for (const n of [t.name, ...(t.alts || [])]) {
         if (!n) continue;
-        const s = similarity(read, n);
-        if (s >= minScore(n) && (!best || s > best.score)) best = { zone: z.zone, towerId: t.id, name: t.name, score: s, read };
+        const s = similarity(read, n), key = z.zone + '|' + t.id;
+        if (!per.has(key) || s > per.get(key).score) per.set(key, { zone: z.zone, towerId: t.id, name: t.name, score: s, read, strong: s >= minScore(n) });
       }
     }
   }
-  return best;
+  const ranked = [...per.values()].sort((a, b) => b.score - a.score || b.strong - a.strong);
+  const strong = ranked.find(r => r.strong);
+  if (strong) best = strong;
+  else if (ranked[0] && ranked[0].score >= 0.5 && (ranked[0].score - (ranked[1]?.score ?? 0)) >= 0.25) best = { ...ranked[0], weak: true };
+  if (!best) return null;
+  const { strong: _, ...out } = best;
+  return out;
 }
 
 /**
@@ -194,6 +207,7 @@ export function matchTower(names, zones) {
  *   pixels(sx, sy, sw, sh, scale) -> {data, width, height, channels}   recorte escalado de la captura
  *   recognize(img, mode)          -> {text, confidence, lines?}         OCR de una imagen RGBA {data,width,height}
  *   recognizeLang(img, lang)      -> {text, confidence}                 (opcional) OCR de una línea con un solo idioma
+ *   recognizeRec(img)             -> {text, confidence}                 (opcional) una línea con PaddleOCR (paddle-rec.js)
  *                                     mode 'line' (una línea) o 'sparse' (texto suelto, devuelve lines con bbox)
  *   width, height                                                       tamaño de la captura
  */
@@ -227,38 +241,96 @@ export const ALT_LANGS = ['kor', 'jpn', 'chi_sim', 'chi_tra'];
 /** La lectura combinada basta: latino con mucha confianza, o coreano con buena confianza. */
 const confident = r => r.text && ((ASCII.test(r.text) && r.confidence >= 85) || (count(HANGUL, r.text) === [...r.text].length && r.confidence >= 80));
 
+/** Recorte crudo en gris invertido (texto oscuro sobre claro) del recuadro `b` de la máscara, para el modelo Paddle. */
+function rawInk(img, b, th) {
+  const { data, width: W, channels: C } = img, m = Math.round(th * 0.25);
+  const x0 = Math.max(0, b.x0 - m), y0 = Math.max(0, b.y0 - m), x1 = Math.min(W - 1, b.x1 + m), y1 = Math.min(img.height - 1, b.y1 + m);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, o = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = ((y0 + y) * W + x0 + x) * C, v = 255 - (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]), j = (y * w + x) * 4;
+    o[j] = o[j + 1] = o[j + 2] = v; o[j + 3] = 255;
+  }
+  return { data: o, width: w, height: h };
+}
+
+/**
+ * Elige entre varias lecturas de Paddle del mismo nombre (dos tamaños × máscara o recorte crudo).
+ * Primero descarta las cortadas (contenidas en otra más larga y segura: "杯ing" dentro de "浊酒一杯ing", que salen
+ * cuando la máscara de un tamaño perdió letras); luego gana la de más confianza y, a igual confianza, la más larga.
+ */
+export function pickConsensus(cands) {
+  if (!cands.length) return null;
+  const tail = t => t.replace(/[一ー二]+$/u, ''); // raya del borde del retrato pegada al final
+  const cut = (a, b) => [...b.text].length > [...a.text].length && b.confidence >= 90 && b.text.includes(a.text) && tail(b.text) !== a.text;
+  const full = cands.filter(a => !cands.some(b => cut(a, b)));
+  const top = (full.length ? full : cands).reduce((x, y) => y.confidence > x.confidence || (y.confidence === x.confidence && [...y.text].length > [...x.text].length) ? y : x);
+  // si otra lectura es la misma sin la raya final, la raya era el borde
+  return cands.find(c => c !== top && c.text === tail(top.text) && c.text) || top;
+}
+
+/** Lectura de Paddle aceptable sin más pruebas (latino, chino o japonés claro). */
+export const PADDLE_OK = 85;
+const mostlyHangul = s => s && count(HANGUL, s) >= Math.ceil([...s].length * 0.5);
+
 /**
  * Lee un nombre en `box`. Devuelve {text, confidence, alts:[lecturas distintas]}.
  * `alts` junta todas las lecturas plausibles (sirven para emparejar con las torres aunque la elegida esté mal).
+ * Con `env.recognizeRec` (PaddleOCR) se lee primero con ese modelo, que acierta casi siempre en chino, japonés y latino;
+ * Tesseract queda para el coreano (Paddle no trae hangul) y como respaldo.
  */
 async function readWord(env, box, { outline = true, th = box.th } = {}) {
   let best = { text: '', confidence: 0 }, bestImg = null;
+  const alts = [], addAlt = t => { if (t && !alts.includes(t)) alts.push(t); };
   // dos tamaños de letra: el OCR de CJK falla a veces con un tamaño y acierta con el otro
+  const crops = [];
   for (const size of [40, 28]) {
     const k = size / th;
     const img = await env.pixels(box.x, box.y, box.w, box.h, k);
     const W = img.width, H = img.height;
     const mask = whiteMask(img.data, W, H, img.channels, outline ? { outline: Math.max(1, Math.round(size * 0.12)) } : { minLum: 170, maxSat: 50 });
     const cl = textCluster(mask, W, H, size);
-    if (!cl) continue;
-    const rgba = maskToRgba(cl.mask, W, H);
-    const r = await env.recognize(rgba, 'line');
-    const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
-    if (!bestImg || (text && confidence > best.confidence)) { best = { text, confidence }; bestImg = rgba; }
-    if (confident(best)) break;
+    if (cl) crops.push({ size, img, cl, rgba: maskToRgba(cl.mask, W, H) });
   }
-  const alts = best.text ? [best.text] : [];
+  if (!crops.length) return { ...best, alts };
+
+  let pad = null;
+  if (env.recognizeRec) {
+    const cands = [];
+    for (const c of crops) for (const im of [c.rgba, rawInk(c.img, c.cl.box, c.size)]) {
+      const r = await env.recognizeRec(im);
+      const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
+      if (text) cands.push({ text, confidence });
+    }
+    pad = pickConsensus(cands);
+  }
+
+  for (const c of crops) {
+    const r = await env.recognize(c.rgba, 'line');
+    const text = cleanName(r.text), confidence = Math.round(r.confidence || 0);
+    if (!bestImg || (text && confidence > best.confidence)) { best = { text, confidence }; bestImg = c.rgba; }
+    if (confident(best) || (pad && pad.confidence >= PADDLE_OK)) break; // con Paddle seguro basta una lectura de Tesseract (para ver si es coreano)
+  }
+
+  // Paddle seguro y Tesseract no ve coreano: listo (sin los workers de cada idioma, mucho más rápido)
+  if (pad && pad.confidence >= PADDLE_OK && !mostlyHangul(best.text)) {
+    addAlt(pad.text); addAlt(best.text);
+    return { ...pad, alts };
+  }
+  addAlt(best.text);
   if (bestImg && !confident(best) && env.recognizeLang) {
     const alt = {};
     for (const lang of ALT_LANGS) {
       const r = await env.recognizeLang(bestImg, lang);
       alt[lang] = { text: cleanName(r.text), confidence: Math.round(r.confidence || 0) };
-      if (alt[lang].text && !alts.includes(alt[lang].text)) alts.push(alt[lang].text);
+      addAlt(alt[lang].text);
     }
     const pick = pickReading(best, alt);
-    if (pick !== best) { best = pick; alts.splice(alts.indexOf(pick.text), 1); alts.unshift(pick.text); }
+    if (pick !== best) best = pick;
   }
-  return { ...best, alts };
+  // Paddle dudoso: gana si Tesseract tampoco está seguro y no es coreano
+  if (pad && !mostlyHangul(best.text) && pad.confidence >= 60 && pad.confidence >= best.confidence) best = pad;
+  if (pad) addAlt(pad.text);
+  return { ...best, alts: [best.text, ...alts.filter(a => a !== best.text)].filter(Boolean) };
 }
 
 /**
