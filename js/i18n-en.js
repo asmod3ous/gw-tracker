@@ -130,6 +130,20 @@ export const EN = {
   'Cómo se calcula el MVP:': 'How the MVP is calculated:', 'Tabla completa': 'Full table',
   'Posibles = ataques hechos + no hechos. WR ataque = (victorias + empates/2) ÷ posibles. WR defensa = (victorias + empates/2) ÷ defensas recibidas.':
     'Possible = attacks made + undone. Attack WR = (wins + draws/2) ÷ possible. Defense WR = (wins + draws/2) ÷ defenses received.',
+  // imágenes para compartir
+  'Exportar como imagen': 'Export as image', 'Tarjeta para compartir': 'Share card',
+  'Resumen de KPIs de la temporada listo para mandar por WhatsApp o Discord (imagen 1080×1350).': 'Season KPI summary ready to send on WhatsApp or Discord (1080×1350 image).',
+  'Tarjeta de KPIs': 'KPI card', 'Descargar imagen': 'Download image', 'Copiar imagen': 'Copy image', 'Compartir…': 'Share…',
+  'Imagen copiada': 'Image copied', 'No se pudo copiar; usa Descargar imagen': 'Could not copy; use Download image',
+  'No se pudo compartir; usa Descargar imagen': 'Could not share; use Download image', 'Tu navegador no permite generar imágenes.': 'Your browser cannot generate images.',
+  'No se pudo generar la imagen': 'Could not generate the image',
+  'Acumulado al {d} · semana {w} · {n} jugadores': 'Cumulative as of {d} · week {w} · {n} players',
+  'WR ataque = (victorias + empates/2) ÷ posibles · posibles = hechos + no hechos': 'Attack WR = (wins + draws/2) ÷ possible · possible = made + undone',
+  'semana {w}': 'week {w}', 'ataques': 'attacks', 'ataque': 'attack', 'defensa': 'defense', 'MVP de la temporada': 'Season MVP',
+  'Mejor ataque': 'Best attack', 'Mejor defensa': 'Best defense', 'Más victorias': 'Most wins', 'Muro': 'The Wall',
+  'Jugador de la semana': 'Player of the week', 'Asistencia perfecta': 'Perfect attendance', 'nadie todavía': 'nobody yet',
+  'desde el 2° registro': 'from the 2nd record', '{w} de {a} ataques': '{w} of {a} attacks', '{n} defensas sin perder': '{n} defenses not lost',
+  '{n} jugadores activos · {u} no hechos': '{n} active players · {u} undone',
   // tabla
   'Ataques': 'Attacks', 'Defensas': 'Defenses', 'Jugador': 'Player', 'Rango': 'Rank', 'Sem.': 'Wk.', 'No hechos': 'Undone',
   'WR ataque': 'Attack WR', 'WR defensa': 'Defense WR', 'Participación': 'Participation', 'Nuevo': 'New', 'Retirado': 'Retired',

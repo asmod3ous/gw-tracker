@@ -68,6 +68,8 @@ ol.top { margin:0; padding-left:22px; }
 ol.top li { padding:3px 0; }
 ol.top li span { display:inline-block; min-width:110px; }
 .formula { font-size:12px; margin:0 0 16px; }
+.sharecard { display:flex; flex-direction:column; gap:10px; align-items:flex-start; }
+.sharecard img { width:100%; max-width:420px; border-radius:10px; border:1px solid var(--line); }
 
 /* Info enemiga */
 .zones { align-items:start; }

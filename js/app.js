@@ -3,6 +3,7 @@ import { mergeRows, normalizeName } from './parser.js';
 import { matchPlayer, similarity, minScore } from './match.js';
 import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VOL } from './dashboard.js';
 import { renderIntel, renderSharedIntel } from './intel.js';
+import { seasonTableImage, kpiCardImage, downloadCanvas, copyCanvas, canCopyImage, canShareFiles, shareCanvas, fileSlug } from './share-image.js';
 import { t, getLang, setLang, applyLang, observeLang } from './i18n.js';
 import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups } from './stats.js';
 
@@ -592,13 +593,14 @@ async function saveReview() {
 
 // ---------- Tablas (temporada / semana) ----------
 let sortBy = { key: 'atkWr', dir: -1 };
+const sortRows = rows => [...rows].sort((a, b) => {
+  const x = a[sortBy.key], y = b[sortBy.key];
+  return (typeof x === 'string' ? x.localeCompare(y) : (x ?? -1) - (y ?? -1)) * sortBy.dir || (b.atk - a.atk);
+});
 function statsTable(rows, { flags = false, editWeeks = false, editStats = false } = {}) {
   const cols = [['name', 'Jugador', 'l'], ['rank', 'Rango'], ['weeks', 'Sem.'], ['ow', 'W'], ['od', 'D'], ['ol', 'L'], ['undone', 'No hechos'],
     ['dw', 'W'], ['dd', 'D'], ['dl', 'L'], ['atkWr', 'WR ataque'], ['defWr', 'WR defensa'], ['atk', 'Ataques'], ['participation', 'Participación']];
-  const s = [...rows].sort((a, b) => {
-    const x = a[sortBy.key], y = b[sortBy.key];
-    return (typeof x === 'string' ? x.localeCompare(y) : (x ?? -1) - (y ?? -1)) * sortBy.dir || (b.atk - a.atk);
-  });
+  const s = sortRows(rows);
   const worst = worstPlayer(rows);
   return `<div class="tablewrap"><table class="stats">
     <thead><tr><th></th><th></th><th></th><th colspan="4" class="grp">Ataques</th><th colspan="3" class="grp">Defensas</th><th colspan="4"></th>${flags ? '<th></th>' : ''}</tr>
@@ -649,11 +651,23 @@ function renderSeason() {
       ${canEdit() ? `<button id="renSeason">Renombrar temporada</button>` : ''}
       <span id="renBox" class="row" hidden><input id="renInput" maxlength="40" value="${esc(seasonSel)}"><button class="primary" id="renOk">Guardar nombre</button><button id="renCancel">Cancelar</button></span>
       <span class="muted">Acumulado al ${esc(lastSnap.date)} · semana ${lastSnap.weekNo ?? '?'} · ${snaps.length} registro(s) · ${rows.length} jugadores</span>
-      <span class="spacer"></span><button id="csv">Exportar CSV</button></div>
+      <span class="spacer"></span><button id="csv">Exportar CSV</button><button id="tableImg">Exportar como imagen</button></div>
     ${dashboardHtml(k, worstPlayer(rows))}
+    <div class="card"><h2>Tarjeta para compartir</h2>
+      <p class="muted">Resumen de KPIs de la temporada listo para mandar por WhatsApp o Discord (imagen 1080×1350).</p>
+      <div class="sharecard"><img id="kpiPreview" alt="Tarjeta de KPIs">
+        <div class="row"><button class="primary" id="kpiDl">Descargar imagen</button>${canCopyImage() ? '<button id="kpiCopy">Copiar imagen</button>' : ''}${canShareFiles() ? '<button id="kpiShare">Compartir…</button>' : ''}<span id="kpiMsg" class="muted"></span></div></div></div>
     <div class="card"><h2>Tabla completa</h2><p class="muted">Posibles = ataques hechos + no hechos. WR ataque = (victorias + empates/2) ÷ posibles. WR defensa = (victorias + empates/2) ÷ defensas recibidas.</p>${statsTable(rows)}</div>`;
   $('#season').onchange = e => { seasonSel = e.target.value; renderSeason(); };
   $('#csv').onclick = () => download(`gw-${seasonSel}.csv`, toCsv(rows));
+  const meta = { clan: state.clan?.name, season: seasonSel, date: lastSnap.date, weekNo: lastSnap.weekNo, worst: worstPlayer(rows) };
+  const base = fileSlug('gw', state.clan?.name, seasonSel, lastSnap.date);
+  $('#tableImg').onclick = async () => {
+    const cv = seasonTableImage(sortRows(rows), meta, { t, pct });
+    if (!cv) return alert(t('Tu navegador no permite generar imágenes.'));
+    try { await downloadCanvas(cv, `${base}-tabla.png`); } catch (e) { alert(e.message); }
+  };
+  bindKpiCard(k, meta, base);
   if ($('#renSeason')) {
     $('#renSeason').onclick = () => { $('#renBox').hidden = false; $('#renSeason').hidden = true; $('#renInput').focus(); $('#renInput').select(); };
     $('#renCancel').onclick = () => { $('#renBox').hidden = true; $('#renSeason').hidden = false; };
@@ -668,6 +682,18 @@ function renderSeason() {
     };
   }
   bindSort(renderSeason);
+}
+
+function bindKpiCard(k, meta, base) {
+  const img = $('#kpiPreview');
+  const cv = kpiCardImage(k, meta, { t, pct });
+  if (!cv) { img.closest('.card').hidden = true; return; }
+  img.src = cv.toDataURL('image/png');
+  const msg = m => { $('#kpiMsg').textContent = m ? t(m) : ''; };
+  const file = `${base}-kpis.png`;
+  $('#kpiDl').onclick = () => downloadCanvas(cv, file).catch(e => msg(e.message));
+  if ($('#kpiCopy')) $('#kpiCopy').onclick = () => copyCanvas(cv).then(() => msg('Imagen copiada'), () => msg('No se pudo copiar; usa Descargar imagen'));
+  if ($('#kpiShare')) $('#kpiShare').onclick = () => shareCanvas(cv, file, `${meta.clan || ''} · ${meta.season}`).catch(e => { if (e?.name !== 'AbortError') msg('No se pudo compartir; usa Descargar imagen'); });
 }
 
 /** Renombra la temporada: reescribe el campo `season` de todos sus registros. */
