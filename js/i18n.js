@@ -79,3 +79,6 @@ export function observeLang() {
   obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
   applyLang();
 }
+
+/** Pantalla de carga: Ras corriendo (en vez del texto "Cargando…"). */
+export const loadingHtml = () => `<div class="loading"><img src="img/ras-loading.gif" alt="${t('Cargando…')}"></div>`;

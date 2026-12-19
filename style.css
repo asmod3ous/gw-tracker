@@ -95,3 +95,5 @@ img.thumb[data-zoom] { cursor:zoom-in; }
 .lightbox { position:fixed; inset:0; background:rgba(0,0,0,.85); display:flex; align-items:center; justify-content:center; z-index:50; cursor:zoom-out; padding:16px; }
 .lightbox img { max-width:100%; max-height:100%; border-radius:6px; }
 #iDrop { display:block; margin-top:8px; }
+.loading { display:flex; justify-content:center; padding:48px 0; }
+.loading img { width:160px; height:auto; border-radius:12px; }
