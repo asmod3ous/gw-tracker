@@ -19,10 +19,11 @@ export const COMMANDS = [
     { type: ATT, name: 'image3', description: 'Another zone map screenshot' }, war] },
   { name: 'zones', description: 'Show the zones of the current war and the public link', options: [war] },
   { name: 'send-wardata', description: 'Send a duel screenshot; it is matched to the enemy tower automatically', options: [
-    { type: ATT, name: 'image', description: 'Duel (VS) screenshot', required: true },
+    { type: ATT, name: 'image', description: 'Duel (VS) screenshot (a tower screen is looked up instead)', required: true },
     tower(false),
     { type: STR, name: 'notes', description: 'Notes (heroes, speed, artifacts…)', max_length: 300 }, war] },
-  { name: 'tower', description: 'Show the info of one tower, e.g. A3, BF1 or Cmain', options: [tower(), war] },
+  { name: 'tower', description: 'Show the info of one tower (A3, BF1, Cmain) or find it from a tower screenshot', options: [tower(false),
+    { type: ATT, name: 'image', description: 'Or: screenshot of the screen you get when you tap a tower (name + Defense)' }, war] },
   { name: 'call', description: 'Call (reserve) a tower so nobody else attacks it', options: [tower(), { type: STR, name: 'note', description: 'Optional note', max_length: 100 }] },
   { name: 'uncall', description: 'Release a tower you called', options: [tower()] },
   { name: 'calls', description: 'List the called towers of the current war' },

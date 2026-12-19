@@ -12,6 +12,7 @@ import { Firestore } from '../lib/firestore.js';
 import { GW, ZONES, shareUrl, imgUrl, parseImgUrl } from '../lib/gw.js';
 import { parseTowerCode, zoneTitle, ZONE_LETTER } from '../../js/towers.js';
 import { helpEmbeds } from './help.js';
+import { towerView, warTitle } from '../lib/view.js';
 
 const COLOR = 0x4f8cff, OK = 0x3ba55d, WARN = 0xf0b232, ERR = 0xed4245;
 const ts = (d, f = 'R') => `<t:${Math.floor(new Date(d).getTime() / 1000)}:${f}>`;
@@ -86,7 +87,6 @@ async function towerFromCode(gw, war, code) {
   if (!f) throw new UserError(`${zoneTitle(p.zone)} has: ${zones[p.zone].towers.map(t => '`' + t.code + '`').join(' ')}`);
   return { ...f, zones };
 }
-const warTitle = w => `GW #${w.number} vs ${md(w.enemy)}`;
 
 export async function handle(it, env, ctx, origin) {
   if (!it.guild_id) return reply('Use the bot inside a server.', null, true);
@@ -124,33 +124,24 @@ export async function handle(it, env, ctx, origin) {
         description: `🔗 ${shareUrl(site, share.code)}\nValid until ${ts(share.expiresAt, 'f')}${share.renewed ? ' (new link)' : ''}\nUse \`/tower A3\` to see one tower (\`Amain\` stronghold, \`AF1\` fortress).` }] };
     });
 
-    case 'tower': return deferred(it, env, ctx, async () => {
-      const { gw, site } = await C();
-      const w = await currentWar(gw, o.war);
-      const { zone, tower } = await towerFromCode(gw, w, o.tower);
-      const [reports, call] = await Promise.all([gw.reports(w.id), gw.getCall(w.id, zone, tower.id)]);
-      const reps = reports.filter(r => r.zone === zone && r.towerId === tower.id);
-      const lines = [];
-      if (call) lines.push(`📌 Called by **${md(call.user)}** ${ts(call.at)}`);
-      lines.push(reps.length ? `${reps.length} screenshot(s):` : '_No info yet. Send one with `/send-wardata`._');
-      reps.slice(-10).forEach(r => lines.push(`• ${r.read?.[1] ? `vs ${md(r.read[1])} · ` : ''}${md(r.nick || '?')} ${r.createdAt ? ts(r.createdAt) : ''}${r.notes ? `\n  > ${md(clip(r.notes, 200))}` : ''}`));
-      const share = w.share?.code && new Date(w.share.expiresAt) > new Date() ? `\n🔗 ${shareUrl(site, w.share.code)}` : '';
-      const embeds = [{ color: reps.length ? OK : COLOR, title: `${tower.code} · ${clip(tower.name || '?', 60)}${tower.stronghold ? ' · stronghold' : tower.fort ? ' · fortress' : ''}`, description: clip(lines.join('\n') + share, 4000), footer: { text: warTitle(w).replace(/\\/g, '') } }];
-      // capturas (las 4 más nuevas): las del bot con su URL vigente; las subidas en el sitio (data URL) como adjunto
-      const files = [];
-      for (const r of reps.slice(-4).reverse()) {
-        const img = await gw.reportImage(w.id, r.id).catch(() => null);
-        if (!img) continue;
-        const ref = parseImgUrl(img);
-        if (ref) { const u = await freshUrl(env.DISCORD_TOKEN, ref.channelId, ref.messageId).catch(() => null); if (u) embeds.push({ color: COLOR, url: site, image: { url: u } }); }
-        else if (img.startsWith('data:image/')) {
-          const name = `r${files.length + 1}.jpg`;
-          files.push({ name, type: 'image/jpeg', data: Uint8Array.from(atob(img.split(',')[1]), c => c.charCodeAt(0)) });
-          embeds.push({ color: COLOR, url: site, image: { url: 'attachment://' + name } });
-        }
-      }
-      return { payload: { embeds }, files };
-    });
+    case 'tower': {
+      const a = o.image;
+      if (!o.tower && !a) return reply('Give a tower code (`/tower A3`) or a screenshot of the tower screen (`/tower image:`).', null, true);
+      if (!o.tower && !/^image\//.test(a.content_type || '')) return reply('Only images, please (the screen you get when you tap a tower).', null, true);
+      if (!o.tower) return deferred(it, env, ctx, async () => {
+        // pantalla de la torre: el OCR lee el defensor y la vida y busca la torre (el job edita la respuesta)
+        const c = await C(), { gw, fs, bot } = c;
+        const w = await currentWar(gw, o.war);
+        await queueOcr(env, fs, { kind: 'lookup', botUrl: bot, clanId: c.clanId, storageChannelId: c.storage, gid: w.id, images: [{ url: a.url, name: a.filename }], user, token: it.token });
+        return { embeds: [{ color: COLOR, description: `🔎 Reading the tower screenshot for ${warTitle(w)}… (about a minute)` }] };
+      });
+      return deferred(it, env, ctx, async () => {
+        const { gw, site } = await C();
+        const w = await currentWar(gw, o.war);
+        const { zone, tower } = await towerFromCode(gw, w, o.tower);
+        return towerView(gw, w, zone, tower, { site, token: env.DISCORD_TOKEN });
+      });
+    }
 
     case 'call': return deferred(it, env, ctx, async () => {
       const { gw } = await C();

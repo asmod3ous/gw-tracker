@@ -24,6 +24,7 @@ gastar la cuota de Firestore.
 | `/zones [war]` | Resumen por zona (torres, con info, calleadas) y el link público (si venció, crea uno nuevo). |
 | `/send-wardata image [tower] [notes]` | Captura del duelo (VS). Sin `tower` el OCR lee al defensor y la asigna a su torre; con `tower:A3` se guarda al tiro. |
 | `/tower A3 [war]` | Info de una torre: defensor, call, notas y las últimas 4 capturas. |
+| `/tower image:<captura>` | Busca la torre desde la pantalla que sale al tocarla en el juego (nombre del defensor + *Defense 260/800*; la vida máxima separa torre 200, fortaleza 400+ y bastión ~800). No guarda nada. Si esa pantalla llega por `/send-wardata`, hace lo mismo. |
 | `/call A3 [note]` | Reserva la torre. Si otro ya la calleó, avisa quién y desde cuándo. |
 | `/uncall A3` | Libera la torre (quien la calleó o un admin). |
 | `/calls` | Torres calleadas de la GW actual. |
@@ -36,6 +37,8 @@ gastar la cuota de Firestore.
 | `/setup clan:<código> storage:<canal privado>` | Admin de otro servidor: vincula su servidor a su clan. Queda pendiente hasta que lo apruebes. |
 | `/servers` | Tú, en tu servidor: lista los servidores que usan el bot y su estado. |
 | `/approve-server server:<id> [action:revoke]` | Tú, en tu servidor: aprueba (o corta) un servidor. |
+
+**Capturas del cliente de PC**: el bot y el sitio quitan solos la barra de título y los bordes de la ventana de Windows antes de leer (`gameRect` en `js/intel-core.js`, `cropWindow` en `bot/ocr/run.mjs` y `js/crop.js`); se guarda la captura ya recortada. Las de celular quedan iguales (salvo una franja negra pareja al costado, que también se quita).
 
 **Nombres de torres**: zonas `A` = Left, `B` = Mid, `C` = Right. `Amain` = bastión, `AF1` = fortaleza de más a la derecha (la fort2 del juego), `AF2` = la otra, `A1`…`A7` = torres por filas, de arriba abajo y de izquierda a derecha (`js/towers.js`, diagrama en `img/tower-names.jpg`). El sitio muestra los mismos nombres. `z1-5` sigue funcionando como alias. Los mapas guardados antes de las fortalezas se marcan con *Actions → Bot migrate forts* (primero sin *apply*: solo muestra qué haría).
 

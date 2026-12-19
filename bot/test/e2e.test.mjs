@@ -143,6 +143,13 @@ r = await cmd('free');
 ok('/free: Left con 3/4 libres (A2 calleada), zonas sin mapa', /Left \(A\) · 3\/4 free/.test(r.text) && !/`A2`/.test(r.text) && /✅ `A3`/.test(r.text) && /Mid \(B\).*No map yet/.test(r.text), r.text);
 r = await cmd('free', { zone: 1 });
 ok('/free zone:1 solo esa zona', /Left \(A\)/.test(r.text) && !/Mid/.test(r.text), r.text);
+// /tower con captura: encola la búsqueda
+r = await cmd('tower');
+ok('/tower sin torre ni imagen lo explica', r.res.data?.flags === 64 && /tower screen/.test(r.res.data.content), JSON.stringify(r.res));
+r = await cmd('tower', { image: 'tw1' }, { attachments: { tw1: { url: 'https://cdn.test/tower.png', filename: 'tower.png', content_type: 'image/png' } } });
+const jobL = await fsx.get('botJobs/' + dispatched.at(-1));
+ok('/tower image: encola la búsqueda', jobL?.kind === 'lookup' && /Reading the tower screenshot/.test(r.text), r.text);
+await fsx.delete('botJobs/' + dispatched.at(-1)); dispatched.pop();
 
 // ---------- otros servidores ----------
 const ADM = String(1 << 5);
@@ -208,6 +215,29 @@ if (process.env.MAP) {
     console.log('  duelo:', JSON.stringify(edits.at(-1)).slice(0, 300));
     ok('OCR del duelo guarda el reporte', (await gw.reports(war2.id)).length === 2);
   }
+  await closeEngine();
+}
+
+// pantalla de torre real (opcional): TOWER=captura (la de 허무한, 260/800)
+if (process.env.TOWER) {
+  const { runJob, closeEngine } = await import('../ocr/run.mjs');
+  await cmd('create-war', { enemy: 'Torres' }, { perms: ADM });
+  const w3 = await gw.war();
+  await gw.saveZone(w3.id, '3', { image: '', by: 't', towers: [{ id: 's3', name: '허무한', x: 0.54, y: 0.5, stronghold: true },
+    { id: 'f3', name: 'Kiwi', x: 0.3, y: 0.3, fort: true }, { id: 'f4', name: 'Mango', x: 0.7, y: 0.3, fort: true }, { id: 't3', name: '허무헌', x: 0.4, y: 0.8 }] });
+  await gw.addReport(w3.id, { zone: '3', towerId: 's3', name: '허무한', read: [], notes: 'bastión con Ml Lilias', by: 't', nick: 'Gus' }, 'https://bot.test/img/33333/777777');
+  files['https://cdn.test/tower2.png'] = fs.readFileSync(process.env.TOWER);
+  await cmd('tower', { image: 't' }, { attachments: { t: { url: 'https://cdn.test/tower2.png', filename: 'tower2.png', content_type: 'image/png' } } });
+  await runJob(dispatched.at(-1));
+  let e = JSON.stringify(edits.at(-1));
+  console.log('  torre:', e.slice(0, 300));
+  ok('/tower image: encuentra Cmain por el defensor y la vida', /Cmain · 허무한/.test(e) && /260\/800/.test(e) && /Ml Lilias/.test(e), e.slice(0, 400));
+  ok('/tower image: muestra la captura guardada', /cdn.discordapp.com\/attachments\/777777/.test(e));
+  const before = (await gw.reports(w3.id)).length;
+  await cmd('send-wardata', { image: 't' }, { attachments: { t: { url: 'https://cdn.test/tower2.png', filename: 'tower2.png', content_type: 'image/png' } } });
+  await runJob(dispatched.at(-1));
+  e = JSON.stringify(edits.at(-1));
+  ok('/send-wardata con pantalla de torre: la busca y no la guarda', /Cmain/.test(e) && /not saved/.test(e) && (await gw.reports(w3.id)).length === before, e.slice(0, 400));
   await closeEngine();
 }
 

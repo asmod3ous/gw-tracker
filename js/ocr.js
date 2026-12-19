@@ -3,6 +3,7 @@
 // Pasada 2: recorte de cada celda (nombre, ataque, defensa) a escala uniforme.
 import { readCore } from './ocr-core.js';
 import { getPaddle, canvasPixels } from './paddle.js';
+import { cropWindow } from './crop.js';
 
 let workerPromise = null;
 let scriptPromise = null;
@@ -32,7 +33,7 @@ function getWorker() {
 }
 
 async function loadImage(file) {
-  try { return await createImageBitmap(file); }
+  try { return await cropWindow(await createImageBitmap(file)); }
   catch (e) {
     throw new Error('No pude abrir la imagen (formato no compatible, por ejemplo HEIC). Usa una captura PNG o JPG.');
   }
