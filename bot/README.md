@@ -20,13 +20,14 @@ gastar la cuota de Firestore.
 |---|---|
 | `/create-war enemy:<clan> [number]` | Crea la GW y un **link público por 24 h 30 min** (por defecto solo admins). |
 | `/upload-zones image1 [image2] [image3]` | Sube los mapas de las zonas; la zona se detecta sola (barra de abajo a la derecha). OCR ~1 min. Volver a subir una zona conserva la info de sus torres. |
-| `/help [language]` | Instalación paso a paso para otro servidor (con el link de invitación) y resumen de comandos; en español si Discord está en español. Solo lo ve quien lo pide. |
+| `/help [command] [language]` | Instalación paso a paso para otro servidor (con el link de invitación) y resumen de comandos; con `command:` la ayuda detallada y ejemplos de ese comando. En español si Discord está en español. Solo lo ve quien lo pide. |
 | `/zones [war]` | Resumen por zona (torres, con info, calleadas) y el link público (si venció, crea uno nuevo). |
 | `/send-wardata image [tower] [notes]` | Captura del duelo (VS). Sin `tower` el OCR lee al defensor y la asigna a su torre; con `tower:z1-10` se guarda al tiro. |
 | `/tower z1-10 [war]` | Info de una torre: defensor, call, notas y las últimas 4 capturas. |
 | `/call z1-10 [note]` | Reserva la torre. Si otro ya la calleó, avisa quién y desde cuándo. |
 | `/uncall z1-10` | Libera la torre (quien la calleó o un admin). |
 | `/calls` | Torres calleadas de la GW actual. |
+| `/free [zone]` | Torres **sin callear**, separadas por zona (✅ = ya tiene info). |
 
 **Otros servidores** (ver *Varios clanes* abajo):
 

@@ -133,6 +133,13 @@ ok('/help funciona sin vincular, en español, con el link', r.res.data.flags ===
 r = await cmd('help');
 ok('/help en inglés por defecto', /Install the bot/.test(JSON.stringify(r.res)));
 
+r = await cmd('help', { command: 'call', language: 'es' });
+ok('/help command:call da la ayuda del comando', /\/call <torre>/.test(JSON.stringify(r.res)) && /Ejemplos/.test(JSON.stringify(r.res)));
+r = await cmd('free');
+ok('/free: zona 1 con 3/4 libres (z1-3 calleada), zonas sin mapa', /Zone 1 · 3\/4 free/.test(r.text) && !/z1-3/.test(r.text) && /✅ `z1-4`/.test(r.text) && /Zone 2.*No map yet/.test(r.text), r.text);
+r = await cmd('free', { zone: 1 });
+ok('/free zone:1 solo esa zona', /Zone 1/.test(r.text) && !/Zone 2/.test(r.text), r.text);
+
 // ---------- otros servidores ----------
 const ADM = String(1 << 5);
 r = await cmd('zones', {}, { guild: '55555' });
