@@ -454,7 +454,7 @@ function reviewIssues(it, prev) {
   if ([...(it.name || '')].length < 3) iss.push(['bad', 'Nombre muy corto: probablemente mal leído']);
   else if (/\s|[^\p{L}\p{N}_\-.]/u.test(it.name)) iss.push(['warn', 'El nombre tiene espacios o símbolos: revisa la lectura']);
   if (it.sameAs) iss.push(['warn', `Mismos números que ${it.sameAs}: ¿fila repetida o nombre cruzado? Compara con la miniatura`]);
-  if (it.maybe) iss.push(['warn', it.maybeByNumbers ? `¿Es ${it.maybe} con otro nick? Estaba en el registro anterior, no aparece y sus números cuadran` : `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
+  if (it.maybe) iss.push(['warn', it.maybeByNumbers ? `¿Es ${it.maybe}? Nombre mal leído o cambio de nick: estaba en el registro anterior, no aparece y sus números cuadran` : `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
   if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
   const p = prev?.entries?.[it.playerId];
   if (it.rebase) iss.push(['ok', `Su dato del ${prev?.date} estaba mal: esta carga es su nueva base (semanas 1 a ${state.review.weekNo})`]);
