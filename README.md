@@ -49,6 +49,7 @@ Jerarquía: **super admin** (`admins/{uid}`) > **admin de comunidad** > dueño/e
 
 ## Interfaz
 - Inicio: pestaña **Temporada** (dashboard con MVP, mejor ataque/defensa, tops). **Cargar capturas** es la última pestaña; el motor OCR (Tesseract.js y sus modelos) se descarga solo al pulsar *Leer capturas*.
+- Imágenes para compartir (pestaña **Temporada**): *Exportar como imagen* descarga la tabla completa como PNG, en el orden en que esté ordenada en pantalla. La **Tarjeta para compartir** es un resumen de KPIs de 1080×1350 (MVP, mejor ataque/defensa, más victorias, muro, jugador de la semana, asistencia perfecta) con *Descargar*, *Copiar* y, en celulares, *Compartir*. Se dibujan en `<canvas>` sin librerías (`js/share-image.js`).
 - Idioma español/inglés (selector arriba a la derecha, se recuerda en el navegador). La app está escrita en español; el inglés se aplica traduciendo el DOM con `js/i18n-en.js`.
 - MVP = 100 × (55% WR ataque + 25% participación + 20% WR defensa), mínimo 50% de participación.
 - Validación de números: si una fila tiene más ataques que fichas en el periodo (típico: el ícono leído como dígitos, "806" en vez de "6"), la revisión quita esos dígitos sobrantes si así cuadra y lo avisa; si aún no cuadra, no deja guardar. En **Semanas** los W / D / L de cada jugador son editables (valor de la semana; se guarda como acumulado). Prueba: `test/review-icon.test.mjs`.
