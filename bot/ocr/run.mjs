@@ -5,12 +5,13 @@
 // Entorno (job real): FIREBASE_SA, DISCORD_TOKEN, STORAGE_CHANNEL_ID, SITE_URL (la URL del Worker viene en el job)
 import Tesseract from 'tesseract.js'; import sharp from 'sharp'; import * as ort from 'onnxruntime-web';
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-import { readMapCore, readDuelCore, detectZone, findTowerRings, matchTower, keepTowerIds } from '../../js/intel-core.js';
+import { readMapCore, readDuelCore, readTowerInfoCore, detectZone, findTowerRings, matchTower, keepTowerIds, gameRect } from '../../js/intel-core.js';
 import { parseDict, makeRecognizer } from '../../js/paddle-rec.js';
 import { orderTowers, zoneTitle } from '../../js/towers.js';
 import { Firestore } from '../lib/firestore.js';
 import { GW, shareUrl, imgUrl } from '../lib/gw.js';
 import { editOriginal, storeFile } from '../lib/discord.js';
+import { towerView, lookupTower } from '../lib/view.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.resolve(here, '../..');
 const LANGS = ['eng', 'kor', 'chi_sim', 'chi_tra', 'jpn'];
@@ -36,7 +37,22 @@ async function getEngine() {
 
 const png = im => sharp(Buffer.from(im.data.buffer, im.data.byteOffset, im.data.length), { raw: { width: im.width, height: im.height, channels: im.channels || 4 } }).png().toBuffer();
 
-/** OCR de una captura (Buffer): {kind:'map', zone, towers} | {kind:'duel', defender, defenderAlts, attacker} | {kind:'unknown'} */
+/**
+ * Quita el borde de la ventana del cliente de PC (barra de título, bordes). Devuelve {buf, cropped}: la captura
+ * recortada (PNG/JPEG igual que la original) o la misma si no tenía borde.
+ */
+export async function cropWindow(buf) {
+  const { data, info } = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const r = gameRect(data, info.width, info.height, 3);
+  if (r.w === info.width && r.h === info.height) return { buf, cropped: false };
+  const fmt = (await sharp(buf).metadata()).format === 'jpeg' ? 'jpeg' : 'png';
+  return { buf: await sharp(buf).extract({ left: r.x, top: r.y, width: r.w, height: r.h })[fmt]({ quality: 92 }).toBuffer(), cropped: true, rect: r };
+}
+
+/**
+ * OCR de una captura (Buffer), ya sin borde de ventana (ver cropWindow):
+ * {kind:'map', zone, towers} | {kind:'towerinfo', defender, defenderAlts, hp} | {kind:'duel', defender, defenderAlts, attacker} | {kind:'unknown'}
+ */
 export async function readImage(buf, { forceMap = false } = {}) {
   const { rec, intelW, alt } = await getEngine();
   const meta = await sharp(buf).metadata(), raw = await sharp(buf).removeAlpha().raw().toBuffer();
@@ -49,6 +65,8 @@ export async function readImage(buf, { forceMap = false } = {}) {
     recognizeRec: im => rec(im) };
   const zone = detectZone(raw, meta.width, meta.height, 3);
   if ((zone || forceMap) && findTowerRings(raw, meta.width, meta.height, 3).length >= 3) return { kind: 'map', ...(await readMapCore(env)), width: meta.width, height: meta.height };
+  const t = await readTowerInfoCore(env);
+  if (t) return { kind: 'towerinfo', ...t };
   const d = await readDuelCore(env);
   if (d.ranks || d.defender) return { kind: 'duel', ...d };
   return { kind: 'unknown' };
@@ -64,7 +82,7 @@ export async function runJob(jobId) {
   const job = await fsx.get(`botJobs/${jobId}`);
   if (!job) { console.log('job no encontrado (ya procesado?)'); return; }
   const gw = new GW(fsx, job.clanId), by = 'discord:' + job.user.id, site = E.SITE_URL || 'https://asmod3ous.github.io/gw-tracker/';
-  const reply = (payload) => editOriginal(job.appId, job.token, payload).catch(e => console.error('editOriginal', e.message));
+  const reply = (payload, files = []) => editOriginal(job.appId, job.token, payload, files).catch(e => console.error('editOriginal', e.message));
   try {
     const war = await fsx.get(gw.p(job.gid));
     if (!war) throw new Error('the war no longer exists');
@@ -72,11 +90,24 @@ export async function runJob(jobId) {
     const embeds = [];
     for (const [i, im] of job.images.entries()) {
       const res = await fetch(im.url); if (!res.ok) { embeds.push({ color: 0xed4245, description: `Image ${i + 1}: could not download it.` }); continue; }
-      const buf = Buffer.from(await res.arrayBuffer());
+      // capturas del cliente de PC: fuera la barra de título/bordes de la ventana (se guarda ya recortada)
+      const { buf, cropped } = await cropWindow(Buffer.from(await res.arrayBuffer()));
       const r = await readImage(buf);
-      console.log(`imagen ${i + 1}: ${r.kind}${r.zone ? ' zona ' + r.zone : ''}`);
+      console.log(`imagen ${i + 1}: ${r.kind}${r.zone ? ' zona ' + r.zone : ''}${cropped ? ' (sin borde de ventana)' : ''}`);
       const file = { name: im.name || `img${i + 1}.png`, type: 'image/' + (/\.jpe?g$/i.test(im.name || '') ? 'jpeg' : 'png'), data: buf };
 
+      // pantalla de una torre (con /tower image: o mandada por error con /send-wardata): se busca, no se guarda
+      if (job.kind === 'lookup' || (job.kind === 'duel' && r.kind === 'towerinfo')) {
+        if (r.kind !== 'towerinfo') { embeds.push({ color: 0xed4245, description: 'This doesn\'t look like a tower screen (the one you get when you tap a tower: name, Victory/Draw/Defeat and Defense).' }); continue; }
+        const zones = await gw.zones(job.gid);
+        const hp = r.hp ? ` · Defense ${r.hp.cur}/${r.hp.max}` : '';
+        if (!Object.keys(zones).length) { embeds.push({ color: 0xf0b232, description: `Read **${md(r.defender || '?')}**${hp}, but this war has no zone maps yet. Upload them with \`/upload-zones\`.` }); continue; }
+        const f = lookupTower(zones, [r.defender, ...(r.defenderAlts || [])], r.hp?.max);
+        if (!f) { embeds.push({ color: 0xf0b232, description: `Read **${md(r.defender || '?')}**${hp}, but no tower of this war has that defender.\nTry \`/tower A3\` with the code.` }); continue; }
+        const intro = `🔎 From your screenshot: **${md(r.defender || '?')}**${hp}${f.weak ? '\n⚠️ Probable match: check the name.' : ''}${job.kind === 'duel' ? '\n_(tower screen: looked up, not saved. Use it with `/tower image:`)_' : ''}`;
+        const v = await towerView(gw, war, f.zone, f.tower, { site, token: E.DISCORD_TOKEN, intro });
+        await reply(v.payload, v.files); return;
+      }
       if (job.kind === 'zones') {
         if (r.kind !== 'map' || !r.zone) { embeds.push({ color: 0xed4245, description: `Image ${i + 1}: this doesn't look like a zone map (I can't see the 3-part zone bar at the bottom right).` }); continue; }
         const old = await gw.zone(job.gid, r.zone);
@@ -115,9 +146,11 @@ const args = process.argv[1] === fileURLToPath(import.meta.url) ? process.argv.s
 if (!args) { /* importado (pruebas) */ }
 else if (args[0] === '--local') {
   for (const f of args.slice(1)) {
-    const r = await readImage(fs.readFileSync(f), { forceMap: !!process.env.FORCE_MAP });
-    console.log('##', f, r.kind, r.kind === 'map' ? `zona ${r.zone}` : '');
+    const c = await cropWindow(fs.readFileSync(f));
+    const r = await readImage(c.buf, { forceMap: !!process.env.FORCE_MAP });
+    console.log('##', f, r.kind, r.kind === 'map' ? `zona ${r.zone}` : '', c.cropped ? `(sin borde: ${JSON.stringify(c.rect)})` : '');
     if (r.kind === 'map') for (const t of orderTowers(r.towers, r.zone || '1')) console.log(`  ${t.code}\t${t.name}\t(${t.conf})  x=${t.x} y=${t.y}`);
+    if (r.kind === 'towerinfo') console.log('  torre de:', r.defender, '| vida:', r.hp ? `${r.hp.cur}/${r.hp.max}` : '?', '| alts:', (r.defenderAlts || []).join(' / '));
     if (r.kind === 'duel') console.log('  defensor:', r.defender, '| atacante:', r.attacker, '| alts:', (r.defenderAlts || []).join(' / '));
   }
 } else if (args[0]) await runJob(args[0]);

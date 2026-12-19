@@ -2,6 +2,7 @@
 // Usa su propio worker de Tesseract con chino simplificado además de inglés y coreano,
 // porque los nombres de los rivales suelen venir en esos alfabetos. Se carga solo al leer una captura.
 import { readMapCore, readDuelCore, findTowerRings, detectZone } from './intel-core.js';
+import { cropWindow } from './crop.js';
 import { getPaddle } from './paddle.js';
 
 let workerPromise = null;
@@ -33,9 +34,12 @@ function getAltWorker(lang) {
 }
 
 async function loadImage(file) {
-  try { return await createImageBitmap(file); }
+  let img;
+  try { img = await createImageBitmap(file); }
   catch { throw new Error('No pude abrir la imagen (formato no compatible, por ejemplo HEIC). Usa una captura PNG o JPG.'); }
+  return cropWindow(img);
 }
+
 
 function makeEnv(img, worker, paddle) {
   const canvas = document.createElement('canvas');

@@ -448,3 +448,83 @@ export function keepTowerIds(newTowers, oldTowers = []) {
   });
 }
 
+
+/**
+ * Zona del juego dentro de la captura, sin el borde de la ventana del cliente de PC (barra de título de Windows arriba
+ * y bordes finos a los lados/abajo). Una banda cuenta como borde si es casi toda de un color gris parejo (el de la
+ * barra: claro u oscuro, con el título y los botones como única "tinta"), es más delgada que un tope y termina en un
+ * corte claro con el juego. Las capturas de celular no tienen nada de eso y vuelven enteras.
+ * @returns {{x:number, y:number, w:number, h:number}} rectángulo en píxeles (la captura entera si no hay borde)
+ */
+export function gameRect(px, W, H, C = 4) {
+  const at = (x, y) => { const i = (y * W + x) * C; return [px[i], px[i + 1], px[i + 2]]; };
+  // una línea (fila o columna) de n píxeles: color típico (mediana) y qué fracción se le parece
+  const line = (n, get) => {
+    const step = Math.max(1, Math.floor(n / 400)), cs = [];
+    for (let k = 0; k < n; k += step) cs.push(get(k));
+    const med = [0, 1, 2].map(c => cs.map(v => v[c]).sort((a, b) => a - b)[cs.length >> 1]);
+    const near = (v, ref, tol) => Math.abs(v[0] - ref[0]) <= tol && Math.abs(v[1] - ref[1]) <= tol && Math.abs(v[2] - ref[2]) <= tol;
+    return { med, cs, frac: ref => cs.filter(v => near(v, ref, 14)).length / cs.length };
+  };
+  const gray = c => Math.max(...c) - Math.min(...c) <= 24;
+  const diff = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  /** cuántas líneas desde el borde son "borde de ventana"; 0 si no hay */
+  const band = (count, get, { min, max, minInk }) => {
+    const first = line(count === H ? W : H, k => get(0, k));
+    const ref = first.med;
+    if (!gray(ref) || first.frac(ref) < 0.6) return 0;
+    let t = 0;
+    while (t < max && line(count === H ? W : H, k => get(t, k)).frac(ref) >= minInk) t++;
+    if (t < min || t >= max) return 0; // muy delgada para ser barra de título, o no termina (un fondo parejo del juego)
+    // corte claro: lo que sigue no es del color de la barra
+    const next = line(count === H ? W : H, k => get(Math.min(count - 1, t + 2), k));
+    return diff(next.med, ref) >= 25 || next.frac(ref) < 0.3 ? t : 0;
+  };
+  const top = band(H, (t, k) => at(k, t), { min: Math.max(8, Math.round(H * 0.012)), max: Math.round(H * 0.08), minInk: 0.6 });
+  const side = { min: 1, max: Math.max(3, Math.round(W * 0.012)), minInk: 0.85 };
+  const left = band(W, (t, k) => at(t, Math.min(H - 1, top + Math.floor(k * (H - top) / H))), side);
+  const right = band(W, (t, k) => at(W - 1 - t, Math.min(H - 1, top + Math.floor(k * (H - top) / H))), side);
+  const bottom = band(H, (t, k) => at(k, H - 1 - t), { min: 1, max: Math.max(3, Math.round(H * 0.012)), minInk: 0.85 });
+  return { x: left, y: top, w: W - left - right, h: H - top - bottom };
+}
+
+/** Medidor "Defense 260/800" de la pantalla de una torre. */
+export const TOWER_HP_RE = /(\d{1,4})\s*[\/|lI1]\s*(\d{3})\b/;
+
+/**
+ * Pantalla que sale al tocar una torre en el mapa de la GW: arriba a la izquierda el defensor (nombre y "S.Rank"),
+ * debajo Victory / Draw / Defeat / Defense (vida de la torre, p. ej. 260/800) y los equipos de Round 1 y 2.
+ * Devuelve {defender, defenderAlts[], hp:{cur,max}|null} o null si la captura no es esa pantalla.
+ */
+export async function readTowerInfoCore(env, onStatus = () => {}) {
+  onStatus('Buscando la torre…');
+  const W = env.width, H = env.height, x0 = 0, y0 = H * 0.14, S = Math.max(1, 1400 / W);
+  const img = await env.pixels(x0, y0, W * 0.36, H * 0.4, S);
+  const r = await env.recognize({ data: grayInvert(img), width: img.width, height: img.height }, 'sparse');
+  const text = r.text || '';
+  if (!/defen[sc]e/i.test(text) || !/victory|defeat|draw/i.test(text)) return null;
+  const lines = r.lines || [];
+  // la vida: la línea con "n/m" (la de Defense; Victory/Draw/Defeat son números sueltos)
+  let hp = null;
+  for (const l of lines) { const m = TOWER_HP_RE.exec(l.text.replace(/\s+/g, ' ')); if (m && +m[2] >= 100 && +m[1] <= +m[2]) { hp = { cur: +m[1], max: +m[2] }; break; } }
+  if (!hp) { const m = TOWER_HP_RE.exec(text); if (m && +m[2] >= 100 && +m[1] <= +m[2]) hp = { cur: +m[1], max: +m[2] }; }
+  const rk = lines.find(l => DUEL_RANK_RE.test(l.text));
+  let box;
+  if (rk) {
+    const b = { x0: x0 + rk.bbox.x0 / S, x1: x0 + rk.bbox.x1 / S, y0: y0 + rk.bbox.y0 / S, y1: y0 + rk.bbox.y1 / S }, h = b.y1 - b.y0;
+    box = { x: b.x0 - h, y: b.y0 - h * 1.8, w: W * 0.2, h: h * 1.7, th: h };
+  } else box = { x: W * 0.135, y: H * 0.205, w: W * 0.2, h: H * 0.05, th: H * 0.025 };
+  const def = await readWord(env, box, { outline: false });
+  return { defender: def.text, defenderAlts: def.alts, hp };
+}
+
+/**
+ * ¿Qué tipo de estructura tiene esa vida máxima? Torre normal 200, fortaleza ~400+ (según los miembros), bastión ~800.
+ * @returns {'tower'|'fort'|'main'|null}
+ */
+export function structureForHp(max) {
+  if (!max) return null;
+  if (max <= 300) return 'tower';
+  if (max < 700) return 'fort';
+  return 'main';
+}
