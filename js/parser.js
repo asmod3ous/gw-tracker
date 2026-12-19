@@ -21,8 +21,20 @@ const NUMWORD_RE = /([0-9OoIl|]{1,3})\s*([A-Za-zÀ-ÿ가-힣][A-Za-zÀ-ÿ가-힣
  * Ej: "W 17 Wins" -> {value:17, kind:'w'}, "© 1Draw(s)" -> 1/d, "3 1 Losses" -> 1/l (el "3" es el ícono),
  * "5 Empate(s)" -> 5/d, y con una palabra desconocida -> kind null (se asigna por orden).
  */
+/**
+ * Repara número y palabra pegados cuando el OCR convierte la primera letra en dígito
+ * (pasa con capturas reenviadas por WhatsApp, que llegan reducidas a ~1280 px):
+ * "2 0raw(s)"/"20raw(s)" -> "2 Draw(s)" (la D leída como 0), "0105565"/"0losses" -> "0 Losses"
+ * ("Losses" leído como dígitos 1-0-5-5-6-5). El número es siempre el más corto que deja la palabra completa.
+ */
+export function fixGluedWord(text) {
+  return (text || '')
+    .replace(/([0-9OoIl|]{1,3}?)\s*[0O](raw)/, '$1 D$2')
+    .replace(/([0-9OoIl|]{1,3}?)\s*[1lIL|][o0O][s5S$][s5S$][eE6][s5S$](?![A-Za-z0-9]).*$/, '$1 Losses');
+}
+
 export function parseNumWord(text) {
-  const m = (text || '').match(NUMWORD_RE);
+  const m = fixGluedWord(text).match(NUMWORD_RE);
   if (!m) return null;
   const kind = (KIND_RES.find(([, re]) => re.test(m[2])) || [null])[0];
   return { kind, value: toInt(m[1]) };
@@ -95,17 +107,44 @@ export function parseScreenshot(lines, width, height) {
   const body = L.filter(l => l.bbox.y0 > headerBottom);
 
   // 2. Filas: cada línea "S.Rank.N" en la columna izquierda ancla un jugador.
-  const rankLines = body.filter(l => cx(l.bbox) < splitNameStats && RANK_RE.test(l.text));
-  const anchors = rankLines.map(r => {
-    const rank = toInt(r.text.match(RANK_RE)[1]);
-    // nombre: línea inmediatamente encima, alineada a la izquierda con el rango
-    const tolX = width * 0.04;
-    const above = body
+  const rankLines0 = body.filter(l => cx(l.bbox) < splitNameStats && RANK_RE.test(l.text));
+  // A veces el OCR pega un trozo del avatar al rango ("J S.Rank.20"): la caja sale más alta y más a la izquierda,
+  // y los recortes de esa fila se agrandan hasta tomar los números de la fila de arriba. Se ajusta a la mediana.
+  const medH = median(rankLines0.map(l => l.bbox.y1 - l.bbox.y0));
+  const medX0 = median(rankLines0.map(l => l.bbox.x0));
+  const rankLines = rankLines0.map(l => {
+    const b = { ...l.bbox };
+    if (b.y1 - b.y0 > medH * 1.3) b.y0 = b.y1 - medH;
+    if (medX0 - b.x0 > medH * 1.2) b.x0 = medX0;
+    return { ...l, bbox: b };
+  });
+  const tolX = width * 0.04;
+  const nameAbove = r => body
       .filter(l => l !== r && !RANK_RE.test(l.text) && cx(l.bbox) < splitNameStats
         && Math.abs(l.bbox.x0 - r.bbox.x0) < tolX
         && l.bbox.y1 <= r.bbox.y0 + (r.bbox.y1 - r.bbox.y0) * 0.5
         && r.bbox.y0 - l.bbox.y1 < (r.bbox.y1 - r.bbox.y0) * 2.5)
       .sort((a, b) => b.bbox.y1 - a.bbox.y1)[0];
+  // Fila sin "S.Rank" leído (el OCR lo pegó al avatar o no lo vio): si hay un nombre alineado con los demás,
+  // sin rango debajo y con números a su altura, se crea el ancla igual (rango sin leer, se escribe en la revisión).
+  if (rankLines.length >= 2) {
+    const used = new Set(rankLines.map(nameAbove).filter(Boolean));
+    const gap = median(rankLines.map(r => { const a = nameAbove(r); return a ? r.bbox.y0 - a.bbox.y1 : null; }).filter(v => v != null));
+    const medX1 = median(rankLines.map(l => l.bbox.x1));
+    for (const l of body) {
+      if (used.has(l) || RANK_RE.test(l.text) || cx(l.bbox) >= splitNameStats || Math.abs(l.bbox.x0 - medX0) > medH * 0.6) continue;
+      if (!cleanName(l.text) || l.bbox.y1 - l.bbox.y0 > medH * 1.5) continue;
+      const y0 = l.bbox.y1 + (gap || medH * 0.3), y1 = y0 + medH;
+      if (y1 > height || rankLines.some(r => Math.abs(cy(r.bbox) - (y0 + y1) / 2) < medH * 2)) continue;
+      const stats = body.filter(s => cx(s.bbox) > splitNameStats && Math.abs(cy(s.bbox) - l.bbox.y1) < medH * 2.5 && parseNumWord(s.text)?.value != null);
+      if (stats.length < 2) continue;
+      rankLines.push({ text: '', synthetic: true, bbox: { x0: medX0, x1: medX1, y0, y1 } });
+    }
+  }
+  const anchors = rankLines.map(r => {
+    const rank = r.synthetic ? null : toInt(r.text.match(RANK_RE)[1]);
+    // nombre: línea inmediatamente encima, alineada a la izquierda con el rango
+    const above = nameAbove(r);
     const name = above ? cleanName(above.text) : '';
     const top = above ? above.bbox.y0 : r.bbox.y0 - (r.bbox.y1 - r.bbox.y0) * 1.5;
     const h = r.bbox.y1 - r.bbox.y0;
@@ -223,6 +262,7 @@ export function mergeRows(rowLists, sameKey = r => normalizeName(r.name)) {
 export function normalizeName(s) {
   return (s || '').normalize('NFKD').toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, '')
+    .replace(/rn/g, 'm') // "rn" y "m" se confunden a menudo (3rn1n3n -> 3m1n3n)
     .replace(/0/g, 'o').replace(/[1l|i]/g, 'i').replace(/5/g, 's').replace(/8/g, 'b');
 }
 
@@ -230,14 +270,16 @@ export function normalizeName(s) {
 export function parseStatCell(text) {
   const out = { w: null, d: null, l: null };
   const lines = (text || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
-  for (const line of lines) {
-    const s = parseStatLine(line);
-    if (s && out[s.kind] == null) out[s.kind] = s.value;
-  }
+  const parsed = lines.map(parseStatLine);
+  // Si el recorte alcanzó una línea de la fila vecina (p. ej. "0 Losses" de la fila de arriba),
+  // se prefieren tres líneas seguidas Victorias, Empates, Derrotas.
+  const at = parsed.findIndex((s, i) => s?.kind === 'w' && parsed[i + 1]?.kind === 'd' && parsed[i + 2]?.kind === 'l');
+  if (at >= 0) return { w: parsed[at].value, d: parsed[at + 1].value, l: parsed[at + 2].value };
+  for (const s of parsed) if (s && out[s.kind] == null) out[s.kind] = s.value;
   // Respaldo: si el OCR no reconoció las palabras (Wins/Draw/Losses) pero hay 3 líneas con número,
   // el orden en el juego es siempre Victorias, Empates, Derrotas (de arriba abajo).
   if (Object.values(out).some(v => v == null)) {
-    const nums = lines.map(l => { const m = l.match(/([0-9OoIl|]{1,3})\s*[A-Za-z(][^0-9]*$/); return m ? toInt(m[1]) : null; }).filter(v => v != null);
+    const nums = lines.map(l => { const m = fixGluedWord(l).match(/([0-9OoIl|]{1,3})\s*[A-Za-z(][^0-9]*$/); return m ? toInt(m[1]) : null; }).filter(v => v != null);
     if (nums.length === 3) ['w', 'd', 'l'].forEach((k, i) => { if (out[k] == null) out[k] = nums[i]; });
   }
   return out;
