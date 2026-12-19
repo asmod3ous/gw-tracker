@@ -5,7 +5,7 @@ import { computeKpis, MVP_WEIGHTS, MIN_VOLUME, MIN_DEF_VOLUME, SMOOTH_K, BEST_VO
 import { renderIntel, renderSharedIntel } from './intel.js';
 import { seasonTableImage, kpiCardImage, downloadCanvas, copyCanvas, canCopyImage, canShareFiles, shareCanvas, fileSlug } from './share-image.js';
 import { t, getLang, setLang, applyLang, observeLang, loadingHtml } from './i18n.js';
-import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups, mergePlayerSnapshots } from './stats.js';
+import { KEYS, PER_WEEK, sortSnapshots, seasonTable, weekTable, worstPlayer, lastSaturday, toCsv, previousSnapshot, defaultWeeks, guessWeekNo, retiredIn, entryWeeks, suggestWeeks, entryUndone, trimIconDigits, nextWeekNo, weeksBetween, reweekSnapshot, sameStatsGroups, mergePlayerSnapshots, topAttacks, suggestWeekNo, recalcSeason, defaultJoinWeek, joinWeekOf } from './stats.js';
 
 // ---------- utilidades de UI ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -335,14 +335,16 @@ function buildReview(lists, warnings) {
     const drops = known.filter(i => KEYS.some(k => (i[k] ?? 0) < (last.entries[i.playerId][k] ?? 0)));
     if (known.length && drops.length / known.length > 0.5) { newSeason = true; season = nextSeasonName(last.season); }
   }
-  const maxAtk = Math.max(0, ...items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)));
+  const maxAtk = topAttacks(items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)));
   const sameSeasonPrev = last && !newSeason;
   const perWeek = settings.attacksPerWeek ?? PER_WEEK;
+  const weekByData = guessWeekNo(maxAtk, perWeek);
   // semana de la temporada: la siguiente a la última cargada, o (si es la primera carga) estimada por el máximo de ataques
   // (si pasó más de una semana desde la última carga, se cuentan por la fecha: no se pierde el correlativo)
   const date = lastSaturday();
-  const weekNo = sameSeasonPrev ? nextWeekNo(last, date) : guessWeekNo(maxAtk, perWeek);
-  state.review = { items, warnings, newSeason, date, season, weekNo, weekGuessed: !sameSeasonPrev, weekManual: false, perWeek };
+  // con registro anterior: la semana que dicen los ataques (63 ÷ 9 = 7) aunque se hayan saltado cargas; si no, la fecha
+  const weekNo = sameSeasonPrev ? suggestWeekNo(last, date, weekByData) : weekByData;
+  state.review = { items, warnings, newSeason, date, season, weekNo, weekByData, maxAtk, weekGuessed: !sameSeasonPrev, weekManual: false, perWeek };
   fixImplausible(items);
 }
 /** ¿Los números de dos lecturas son compatibles (difieren como mucho en una casilla)? */
@@ -389,7 +391,7 @@ function atkDeltaOf(it, prev) {
 function fixImplausible(items) {
   const prev = prevSnapForReview();
   for (const it of items) {
-    // sin registro anterior el acumulado puede ser de toda la temporada (ver seasonBaseFits): ese es el tope
+    // sin registro anterior el acumulado puede ser de toda la temporada (puede estar desde la semana 1): ese es el tope
     const poss = (prev && !prev.entries?.[it.playerId] ? state.review.weekNo : itemWeeks(it, prev)) * state.review.perWeek;
     const excess = atkDeltaOf(it, prev) - poss;
     if (excess <= 0) continue;
@@ -405,16 +407,6 @@ function fixImplausible(items) {
     }
   }
 }
-/**
- * Fila sin registro anterior cuyos ataques no caben en las fichas del periodo pero sí en las de la temporada:
- * no entró ahora, ya estaba (casi siempre antes se leyó con otro nombre, o faltó en la captura anterior).
- * Se cuenta como base desde la semana 1 (rebase), igual que "Registro anterior mal".
- */
-function seasonBaseFits(it, prev) {
-  if (!prev || prev.entries?.[it.playerId]) return false;
-  const R = state.review, atk = ATK.reduce((s, k) => s + (it[k] ?? 0), 0);
-  return atk > defaultWeeks(R.weekNo, prev) * R.perWeek && atk <= R.weekNo * R.perWeek;
-}
 const val = (r, k) => ({ ow: r.off.w, od: r.off.d, ol: r.off.l, dw: r.def.w, dd: r.def.d, dl: r.def.l })[k];
 function nextSeasonName(s) { const m = String(s).match(/^(.*?)(\d+)\s*$/); return m ? m[1] + (+m[2] + 1) : s + ' 2'; }
 
@@ -424,32 +416,33 @@ function prevSnapForReview() {
 }
 /** Semanas activas de una fila: la que puso el usuario, o las del intervalo desde el snapshot anterior. */
 function itemWeeks(it, prev) { return autoWeeks(it, prev).weeks; }
-/** No hechos automáticos de una fila de la revisión: fichas del periodo menos ataques hechos en el periodo. */
+/** No hechos automáticos de una fila de la revisión: fichas de sus semanas menos ataques hechos en el periodo. */
 function autoUndone(it, prev) {
-  // Quien entró a mitad de periodo (no estaba en el registro anterior, o en la línea base tiene muy pocos ataques)
-  // no pudo "omitir" ataques: no hechos = 0 por defecto (editable).
-  if (enteredMidPeriod(it, prev)) return 0;
-  const p = it.rebase ? null : prev?.entries?.[it.playerId];
-  const delta = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - (p ? (p.ow ?? 0) + (p.od ?? 0) + (p.ol ?? 0) : 0);
-  return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - delta);
+  return Math.max(0, state.review.perWeek * itemWeeks(it, prev) - atkDeltaOf(it, prev));
 }
 const itemUndone = (it, prev) => it.undone ?? autoUndone(it, prev);
-function enteredMidPeriod(it, prev) {
-  if (it.rebase) return false;
-  if (prev) return !prev.entries?.[it.playerId];
-  return autoWeeks(it, prev).suspect;
+const atkOfItem = it => ATK.reduce((s, k) => s + (it[k] ?? 0), 0);
+/** Fila sin registro anterior (línea base o recién llegado): sus semanas salen de "Desde sem.". */
+const isFresh = (it, prev) => !it.rebase && !prev?.entries?.[it.playerId];
+/**
+ * Semana de entrada de una fila sin registro anterior: la marcada a mano o, por defecto, el inicio del periodo
+ * (lo que le falte cuenta como no hecho, nunca se supone que entró después). Si sus ataques no caben, la más
+ * tardía que permiten. byAttacks = sugerencia "entró cuando sus ataques lo dicen", solo si se elige.
+ */
+function joinInfo(it, prev) {
+  const R = state.review;
+  const d = defaultJoinWeek(atkOfItem(it), R.weekNo, prev?.weekNo ?? 0, R.perWeek);
+  const set = it.joinWeek != null && it.joinWeek !== '';
+  const week = set ? Math.min(R.weekNo, Math.max(1, +it.joinWeek | 0)) : d.week;
+  return { ...d, week, set };
 }
-/** Semanas automáticas: intervalo completo para quien ya estaba; estimación por ataques para quien entra (o en la línea base). */
+/** Semanas: intervalo completo para quien ya estaba; desde su semana de entrada para quien no tiene registro anterior. */
 function autoWeeks(it, prev) {
-  if (it.rebase && prev && !prev.entries?.[it.playerId]) // sin registro anterior: semanas de la temporada según sus ataques
-    return { weeks: suggestWeeks(ATK.reduce((s, k) => s + (it[k] ?? 0), 0), state.review.weekNo, state.review.perWeek), suspect: false };
-  if (it.rebase) return { weeks: state.review.weekNo, suspect: false }; // base rehecha: toda la temporada
-  const interval = defaultWeeks(state.review.weekNo, prev);
-  const known = prev?.entries?.[it.playerId];
-  if (known) return { weeks: interval, suspect: false };
-  const total = (it.ow ?? 0) + (it.od ?? 0) + (it.ol ?? 0) - 0;
-  const w = suggestWeeks(total, interval, state.review.perWeek);
-  return { weeks: w, suspect: w < interval };
+  const R = state.review;
+  if (it.rebase) return { weeks: R.weekNo, suspect: false }; // base rehecha: toda la temporada
+  if (!isFresh(it, prev)) return { weeks: defaultWeeks(R.weekNo, prev), suspect: false };
+  const j = joinInfo(it, prev);
+  return { weeks: R.weekNo - j.week + 1, suspect: !j.set && j.byAttacks > j.week };
 }
 
 function reviewIssues(it, prev) {
@@ -461,17 +454,21 @@ function reviewIssues(it, prev) {
   if ([...(it.name || '')].length < 3) iss.push(['bad', 'Nombre muy corto: probablemente mal leído']);
   else if (/\s|[^\p{L}\p{N}_\-.]/u.test(it.name)) iss.push(['warn', 'El nombre tiene espacios o símbolos: revisa la lectura']);
   if (it.sameAs) iss.push(['warn', `Mismos números que ${it.sameAs}: ¿fila repetida o nombre cruzado? Compara con la miniatura`]);
-  if (it.maybe) iss.push(['warn', `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
+  if (it.maybe) iss.push(['warn', it.maybeByNumbers ? `¿Es ${it.maybe} con otro nick? Estaba en el registro anterior, no aparece y sus números cuadran` : `¿Es ${it.maybe}? Estaba en el registro anterior y no aparece en esta carga`]);
   if (KEYS.some(k => it[k] == null || it[k] === '')) iss.push(['bad', 'Faltan números']);
   const p = prev?.entries?.[it.playerId];
-  if (it.rebase && !p && prev) iss.push(['ok', `No estaba en el registro anterior y sus ${ATK.reduce((s, k) => s + (it[k] ?? 0), 0)} ataques no caben en las ${defaultWeeks(state.review.weekNo, prev) * state.review.perWeek} fichas del periodo: son su acumulado de la temporada (¿antes se leyó con otro nombre?). Cuenta desde la semana 1: ${itemWeeks(it, prev) * state.review.perWeek} fichas`]);
-  else if (it.rebase) iss.push(['ok', `Su dato del ${prev?.date} estaba mal: esta carga es su nueva base (semanas 1 a ${state.review.weekNo})`]);
+  if (it.rebase) iss.push(['ok', `Su dato del ${prev?.date} estaba mal: esta carga es su nueva base (semanas 1 a ${state.review.weekNo})`]);
   else if (p && KEYS.some(k => (it[k] ?? 0) < (p[k] ?? 0))) iss.push(['bad', 'Baja vs semana anterior']);
   const atkDelta = atkDeltaOf(it, prev);
   const poss = itemWeeks(it, prev) * state.review.perWeek;
   const aw = autoWeeks(it, prev);
-  if (aw.suspect && it.undone == null) iss.push(['warn', `Posible nuevo: tiene ${atkDelta} ataques, menos de lo esperable. Si en la miniatura tiene más, el OCR perdió un dígito; si de verdad entró hace poco, no hechos = 0 (ajústalo si no)`]);
-  else if (prev && !p && !it.rebase) iss.push(['warn', `Entra en esta carga: no hechos = 0 por defecto`]);
+  if (isFresh(it, prev)) {
+    const j = joinInfo(it, prev);
+    if (j.set) iss.push(['ok', `Desde la semana ${j.week}`]);
+    else if (j.forced) iss.push(['warn', `Sus ${atkDelta} ataques no caben en el periodo: está al menos desde la semana ${j.week}. Si estaba desde antes, cambia "Desde sem." (lo que falte cuenta como no hecho)`]);
+    else if (aw.suspect && it.undone == null) iss.push(['warn', `Desde la semana ${j.week} le faltan ${autoUndone(it, prev)} ataques y cuentan como no hechos. Si entró después, marca su semana (según sus ataques, la ${j.byAttacks}); si en la miniatura tiene más, el OCR perdió un dígito`]);
+    else if (prev) iss.push(['warn', `No estaba en el registro anterior: cuenta desde la semana ${j.week}`]);
+  }
   if (!it.playerId && /[0OIl|1]/.test(it.name)) iss.push(['warn', 'Revisa el nombre: el OCR confunde 0/O y 1/l/I']);
   if (atkDelta > poss) iss.push(['bad', `Más ataques (${atkDelta}) que fichas (${poss}): revisa la semana`]);
   else if (itemUndone(it, prev) > 0) iss.push(['ok', `${itemUndone(it, prev)} no hechos (cuentan como derrota)`]);
@@ -486,15 +483,20 @@ function renderReview() {
   const opts = sel => `<option value="">➕ Nuevo jugador</option>` + [...state.players].sort((a, b) => a.name.localeCompare(b.name))
     .map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   const present = new Set(R.items.map(i => i.playerId).filter(Boolean));
-  const missing = prev ? Object.keys(prev.entries).filter(pid => !present.has(pid)).map(pid => pm[pid]?.name || prev.entries[pid].name) : [];
+  const missingIds = prev ? Object.keys(prev.entries).filter(pid => !present.has(pid)) : [];
+  const missing = missingIds.map(pid => pm[pid]?.name || prev.entries[pid].name);
   // validaciones cruzadas entre filas
-  for (const it of R.items) { it.sameAs = null; it.maybe = null; }
-  // sin registro anterior y con más ataques que las fichas del periodo: base desde la semana 1 (salvo que el usuario lo deshaga)
-  for (const it of R.items) if (prev && !prev.entries?.[it.playerId] && !it.rebaseSet) { it.rebase = seasonBaseFits(it, prev); }
+  for (const it of R.items) { it.sameAs = null; it.maybe = null; it.maybeId = null; it.maybeByNumbers = false; }
   for (const g of sameStatsGroups(R.items)) for (const it of g) it.sameAs = g.filter(x => x !== it).map(x => x.name).join(', ');
-  for (const it of R.items) if (!it.playerId && missing.length) {
-    const best = missing.map(n => [n, similarity(it.name, n)]).sort((a, b) => b[1] - a[1])[0];
-    if (best[1] >= 0.5) it.maybe = best[0];
+  // fila nueva: ¿es alguien que falta? por nombre parecido o, si no, por números (cambio de nick: los suyos no bajan
+  // y los ataques nuevos caben en el periodo). Solo se sugiere si un único jugador cuadra.
+  const interval = defaultWeeks(R.weekNo, prev);
+  for (const it of R.items) if (!it.playerId && missingIds.length) {
+    const best = missingIds.map((pid, k) => [pid, missing[k], similarity(it.name, missing[k])]).sort((a, b) => b[2] - a[2])[0];
+    if (best[2] >= 0.5) { it.maybeId = best[0]; it.maybe = best[1]; continue; }
+    const fits = missingIds.filter(pid => { const e = prev.entries[pid]; const d = atkOfItem(it) - ATK.reduce((s, k) => s + (e[k] ?? 0), 0);
+      return KEYS.every(k => (it[k] ?? 0) >= (e[k] ?? 0)) && d <= interval * R.perWeek && atkOfItem(e) > 0; });
+    if (fits.length === 1) { it.maybeId = fits[0]; it.maybe = pm[fits[0]]?.name || prev.entries[fits[0]].name; it.maybeByNumbers = true; }
   }
   const badPrev = prev ? R.items.filter(it => !it.rebase && prev.entries?.[it.playerId] && (atkDeltaOf(it, prev) > itemWeeks(it, prev) * R.perWeek || KEYS.some(k => (it[k] ?? 0) < (prev.entries[it.playerId][k] ?? 0)))) : [];
   const fewAtk = R.items.filter(it => it.undone == null && autoWeeks(it, prev).suspect).length;
@@ -513,8 +515,7 @@ function renderReview() {
       <td><input type="number" data-i="${i}" data-k="rank" value="${it.rank ?? ''}" style="width:46px"></td>
       <td><input type="number" min="0" max="60" data-i="${i}" data-k="undone" value="${it.undone ?? ''}" placeholder="${autoUndone(it, prev)}" style="width:50px;${autoWeeks(it, prev).suspect && it.undone == null ? 'border-color:#d29922' : ''}" title="No hechos. Vacío = automático (${autoUndone(it, prev)})"></td>
       ${KEYS.map(num).join('')}
-      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}${p ? ` <button data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>`
-        : prev && (it.rebase || seasonBaseFits(it, prev)) ? ` <button data-rebase="${i}" title="Sus números son el acumulado de toda la temporada: cuenta desde la semana 1">${it.rebase ? 'Deshacer: contar solo este periodo' : 'Contar desde la semana 1'}</button>` : ''}</td>
+      <td class="l">${iss.map(([c, t]) => `<span class="badge ${c}">${esc(t)}</span>`).join('')}${p ? ` <button data-rebase="${i}" title="Si el registro anterior de este jugador estaba mal leído: no se borra, pero se ignora y esta carga cuenta como su acumulado de toda la temporada">${it.rebase ? 'Deshacer base nueva' : 'Registro anterior mal: usar esta como base'}</button>` : ''}${joinCell(it, i, prev)}${it.maybeId ? ` <button data-assign="${i}">Es ${esc(it.maybe)}</button>` : ''}</td>
       <td><button class="danger" data-del="${i}" title="Quitar fila">✕</button></td></tr>`;
   }).join('');
   main().innerHTML = `<div class="card">
@@ -529,7 +530,8 @@ function renderReview() {
       <span class="muted">${prev ? `Comparando con ${esc(prev.date)} (semana ${prev.weekNo ?? '?'}). Esta carga suma ${R.weekNo - (prev.weekNo ?? 0)} semana(s).`
         : `Primera carga de la temporada: se guarda como <b>línea base acumulada</b> de las semanas 1 a ${R.weekNo}, sin diferencial semanal. Los ataques posibles son ${R.perWeek} × ${R.weekNo} = ${R.perWeek * R.weekNo}.`}</span>
     </div>
-    ${R.weekGuessed ? `<p class="muted">Semana estimada con el máximo de ataques de las capturas (${Math.max(0, ...R.items.map(i => (i.ow ?? 0) + (i.od ?? 0) + (i.ol ?? 0)))} ÷ ${R.perWeek}). Corrígela si no es la semana real.</p>` : ''}
+    ${R.weekGuessed ? `<p class="muted">Semana estimada con el máximo de ataques de las capturas (${R.maxAtk} ÷ ${R.perWeek}). Corrígela si no es la semana real.</p>` : ''}
+    ${prev && !R.weekManual && !R.newSeason && R.weekNo === R.weekByData && R.weekNo !== nextWeekNo(prev, R.date) ? `<p class="muted">Semana según los ataques: quien hizo todos tiene ${R.maxAtk} (${R.maxAtk} ÷ ${R.perWeek} → semana ${R.weekNo}). Por la fecha sería la ${nextWeekNo(prev, R.date)}. Corrígela si no es la semana real.</p>` : ''}
     ${R.weekNo - (prev?.weekNo ?? 0) < 1 ? `<p class="err-msg">La semana debe ser mayor que la del registro anterior (${prev?.weekNo}).</p>` : ''}
     ${prev && dateGap != null && dateGap !== R.weekNo - (prev.weekNo ?? 0) ? `<p class="err-msg">Entre ${esc(prev.date)} y ${esc(R.date)} hay ${dateGap} semana(s), pero esta carga suma ${R.weekNo - (prev.weekNo ?? 0)}. Si te falta una semana de capturas, pon el número de semana real: el periodo cubrirá las semanas sin capturas y las fichas cuadrarán.</p>` : ''}
     ${prev && R.weekNo - (prev.weekNo ?? 0) > 1 ? `<p class="badge warn">Esta carga cubre ${R.weekNo - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${R.weekNo}): fichas posibles ${R.perWeek} × ${R.weekNo - (prev.weekNo ?? 0)}.</p>` : ''}
@@ -549,7 +551,7 @@ function renderReview() {
     if (t.id === 'rDate') {
       R.date = t.value;
       const p = prevSnapForReview();
-      if (p && !R.weekManual && !R.newSeason) R.weekNo = nextWeekNo(p, R.date);
+      if (p && !R.weekManual && !R.newSeason) R.weekNo = suggestWeekNo(p, R.date, R.weekByData);
       return renderReview();
     }
     if (t.id === 'rSeason') { R.season = t.value.trim(); return renderReview(); }
@@ -557,13 +559,18 @@ function renderReview() {
     if (t.dataset.i == null) return;
     const it = R.items[+t.dataset.i], k = t.dataset.k;
     if (k === 'name') it.name = t.value.trim();
-    else if (k === 'playerId') { it.playerId = t.value; it.exact = true; it.rebase = false; it.rebaseSet = false; if (t.value) it.name = playerMap()[t.value].name; }
+    else if (k === 'playerId') assignItem(it, t.value);
+    else if (k === 'joinWeek') it.joinWeek = t.value === '' ? null : Math.max(1, parseInt(t.value, 10) || 1);
     else it[k] = t.value === '' ? null : Math.max(0, parseInt(t.value, 10));
     renderReview();
   };
   main().onclick = e => {
     const rb = e.target.closest('[data-rebase]');
-    if (rb) { const it = R.items[+rb.dataset.rebase]; it.rebase = !it.rebase; it.rebaseSet = true; it.undone = null; return renderReview(); }
+    if (rb) { const it = R.items[+rb.dataset.rebase]; it.rebase = !it.rebase; it.undone = null; return renderReview(); }
+    const jb = e.target.closest('[data-join]');
+    if (jb) { const it = R.items[+jb.dataset.join]; it.joinWeek = joinInfo(it, prevSnapForReview()).byAttacks; it.undone = null; return renderReview(); }
+    const as = e.target.closest('[data-assign]');
+    if (as) { const it = R.items[+as.dataset.assign]; assignItem(it, it.maybeId); return renderReview(); }
     if (e.target.id === 'rebaseAll') { for (const it of badPrev) { it.rebase = true; it.undone = null; } return renderReview(); }
     const d = e.target.closest('[data-del]');
     if (d) { R.items.splice(+d.dataset.del, 1); renderReview(); }
@@ -571,6 +578,19 @@ function renderReview() {
   if ($('#diagBtn')) $('#diagBtn').onclick = () => copyDiag(R.diags || []);
   $('#cancel').onclick = () => { state.review = null; main().onchange = main().onclick = null; renderUpload(); };
   $('#save').onclick = saveReview;
+}
+
+/** Asigna una fila a un jugador (o a uno nuevo con ''): el nombre leído quedará como alias al guardar. */
+function assignItem(it, pid) {
+  it.playerId = pid || ''; it.exact = true; it.rebase = false; it.joinWeek = null;
+  if (pid) it.name = playerMap()[pid].name;
+}
+/** "Desde sem." de una fila sin registro anterior, con la sugerencia por ataques si es distinta. */
+function joinCell(it, i, prev) {
+  if (!isFresh(it, prev)) return '';
+  const j = joinInfo(it, prev);
+  return ` <label class="join">Desde sem. <input type="number" min="1" max="${state.review.weekNo}" data-i="${i}" data-k="joinWeek" value="${j.set ? j.week : ''}" placeholder="${j.week}" style="width:54px" title="Semana en que entró al clan. Vacío = ${j.week}${j.forced ? ' (lo mínimo según sus ataques)' : ' (inicio del periodo: lo que falte cuenta como no hecho)'}"></label>` +
+    (j.byAttacks !== j.week ? ` <button data-join="${i}" title="Marca que entró cuando sus ataques lo indican: sin no hechos antes de esa semana">Entró en sem. ${j.byAttacks}</button>` : '');
 }
 
 async function saveReview() {
@@ -606,7 +626,8 @@ async function saveReview() {
         if (extra.length || it.name !== p.name)
           await state.store.savePlayer(cid, { ...p, name: it.name, aliases: [...new Set([...(p.aliases || []), ...extra.filter(n => n !== it.name)])].slice(-20) });
       }
-      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])), ...(it.rebase && prev ? { rebase: true } : {}) };
+      entries[pid] = { name: it.name, rank: it.rank ?? null, weeks: itemWeeks(it, prev), undone: itemUndone(it, prev), ...Object.fromEntries(KEYS.map(k => [k, it[k]])), ...(it.rebase && prev?.entries?.[pid] ? { rebase: true } : {}),
+        ...(isFresh(it, prev) ? { joinWeek: joinInfo(it, prev).week } : {}), ...(it.undone != null ? { undoneManual: true } : {}) };
     }
     const snap = { date: R.date, season: R.season, weekNo: R.weekNo, possibleAttacks: R.perWeek * (R.weekNo - (prev?.weekNo ?? 0)), entries };
     await state.store.saveSnapshot(cid, snap);
@@ -785,10 +806,11 @@ function renderWeeks() {
       ${canEdit() ? `<label class="f">N° de semana<input type="number" id="wkNo" min="1" max="60" value="${snap.weekNo ?? 1}" style="width:70px" title="Corrige el número de semana de este registro (recalcula fichas y no hechos)"></label>` : ''}
       <span class="muted">${prev ? `Diferencia contra ${esc(prev.date)}${(snap.weekNo ?? 0) - (prev.weekNo ?? 0) > 1 ? ` · cubre ${(snap.weekNo ?? 0) - (prev.weekNo ?? 0)} semanas (de la ${(prev.weekNo ?? 0) + 1} a la ${snap.weekNo}), no hay registro de las intermedias` : ''}` : `Línea base: acumulado de las semanas 1 a ${snap.weekNo ?? '?'} (no es una semana suelta)`}</span>
       <span id="wkMsg"></span>
-      <span class="spacer"></span><button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
+      <span class="spacer"></span>${canEdit() ? '<button id="recalc" title="Rehace N° de semana, semanas y no hechos automáticos de todos los registros de la temporada con los ataques del juego. No borra nada y respeta lo editado a mano.">Recalcular temporada</button>' : ''}<button id="csv">Exportar CSV</button>${isOwner() ? '<button class="danger" id="del">Borrar semana</button>' : ''}</div>
     ${worstCard(rows, 'El más malo de la semana')}
     <div class="card">${canEdit() ? '<p class="muted">Puedes corregir los <b>No hechos</b> y los <b>W / D / L</b> de cada jugador en este registro (por ejemplo, un número mal leído por el OCR o jugadores que entraron a mitad de temporada); se guarda al instante y recalcula winrate y participación.</p>' : ''}${statsTable(rows, { flags: true, editWeeks: canEdit(), editStats: canEdit() })}</div>`;
   $('#week').onchange = e => { weekSel = e.target.value; renderWeeks(); };
+  if ($('#recalc')) $('#recalc').onclick = () => recalcSeasonUI(snap.season);
   $('#csv').onclick = () => download(`gw-semana-${weekSel}.csv`, toCsv(rows));
   if ($('#del')) $('#del').onclick = async () => {
     if (!confirm(t('¿Borrar el registro del {d}?', { d: weekSel }))) return;
@@ -800,7 +822,7 @@ function renderWeeks() {
     const pid = ds.upid || ds.spid; if (!pid || !snap.entries[pid]) return;
     const n = Math.max(0, parseInt(e.target.value, 10) || 0);
     // los registros guardan acumulados: el valor de la semana se suma al del registro anterior
-    const patch = ds.upid ? { undone: n } : KEYS.includes(ds.k) ? { [ds.k]: (snap.entries[pid].rebase ? 0 : (prev?.entries?.[pid]?.[ds.k] ?? 0)) + n } : null;
+    const patch = ds.upid ? { undone: n, undoneManual: true } : KEYS.includes(ds.k) ? { [ds.k]: (snap.entries[pid].rebase ? 0 : (prev?.entries?.[pid]?.[ds.k] ?? 0)) + n } : null;
     if (!patch) return;
     const entries = { ...snap.entries, [pid]: { ...snap.entries[pid], ...patch } };
     const upd = { date: snap.date, season: snap.season, weekNo: snap.weekNo ?? 1, possibleAttacks: snap.possibleAttacks, entries };
@@ -808,6 +830,23 @@ function renderWeeks() {
     await reloadData(); renderWeeks();
   };
   bindSort(renderWeeks);
+}
+
+/** Recalcula la temporada (ver recalcSeason) mostrando antes qué cambia. */
+async function recalcSeasonUI(season) {
+  const before = seasonTable(state.snapshots, season, playerMap(), perWeek());
+  const changed = recalcSeason(state.snapshots, season, perWeek());
+  if (!changed.length) { $('#wkMsg').textContent = t('La temporada ya cuadra: no hay nada que recalcular.'); return; }
+  const merged = state.snapshots.map(s => changed.find(c => c.date === s.date) || s);
+  const after = seasonTable(merged, season, playerMap(), perWeek());
+  const diff = after.map(a => [a, before.find(b => b.pid === a.pid)]).filter(([a, b]) => !b || a.undone !== b.undone || a.weeks !== b.weeks);
+  const weeks = changed.filter(c => c.weekNo !== state.snapshots.find(s => s.date === c.date)?.weekNo).map(c => `${c.date} → ${c.weekNo}`);
+  const list = diff.slice(0, 12).map(([a, b]) => `${a.name}: ${b?.undone ?? '–'} → ${a.undone}`).join('\n');
+  if (!confirm(t('Recalcular {n} registro(s) de la temporada con los ataques del juego. No se borra nada y se respetan los no hechos editados a mano.', { n: changed.length }) +
+    (weeks.length ? '\n\n' + t('N° de semana:') + ' ' + weeks.join(', ') : '') + (list ? '\n\n' + t('No hechos (temporada):') + '\n' + list + (diff.length > 12 ? '\n…' : '') : ''))) return;
+  for (const snap of changed) await state.store.saveSnapshot(state.clan.id, snap);
+  await reloadData(); renderWeeks();
+  $('#wkMsg').textContent = t('Temporada recalculada: {n} registro(s) actualizados.', { n: changed.length });
 }
 
 /** Cambia el número de semana de un registro y recalcula ese registro y el siguiente de la temporada. */
@@ -830,17 +869,19 @@ function renderPlayers() {
     <p class="muted">Los alias son lecturas del OCR que se reconocen como el mismo jugador. Si alguien cambia de nombre, edítalo aquí y el historial se mantiene.</p>
     ${canEdit() ? `<p class="muted">${t('Si un nombre mal leído creó un jugador repetido, en "Unir con…" elige al jugador correcto: los registros del repetido pasan a él (con su nombre como alias) y el repetido se borra.')}</p>` : ''}
     <p id="plMsg"></p>
-    <table><thead><tr><th class="l">Nombre</th><th class="l">Alias</th><th class="l">En el último registro</th><th>Activo</th>${canEdit() ? '<th class="l">Unir con…</th>' : ''}</tr></thead>
+    <table><thead><tr><th class="l">Nombre</th><th class="l">Alias</th><th class="l">En el último registro</th><th title="Semana en que entró en la temporada actual: antes de esa semana no se le cuentan no hechos">Desde sem.</th><th>Activo</th>${canEdit() ? '<th class="l">Unir con…</th>' : ''}</tr></thead>
     <tbody>${ps.map(p => `<tr>
       <td class="l">${canEdit() ? `<input class="name" data-id="${esc(p.id)}" data-k="name" value="${esc(p.name)}">` : esc(p.name)}</td>
       <td class="l">${canEdit() ? `<input data-id="${esc(p.id)}" data-k="aliases" value="${esc((p.aliases || []).join(', '))}" style="width:260px">` : esc((p.aliases || []).join(', '))}</td>
       <td class="l">${last?.entries?.[p.id] ? '✓' : '<span class="muted">no</span>'}</td>
+      <td>${(j => j == null ? '' : canEdit() ? `<input type="number" min="1" max="60" data-id="${esc(p.id)}" data-k="join" value="${j}" style="width:54px">` : j)(firstEntry(p.id)?.join)}</td>
       <td><input type="checkbox" data-id="${esc(p.id)}" data-k="active" ${p.active !== false ? 'checked' : ''} ${canEdit() ? '' : 'disabled'}></td>
       ${canEdit() ? `<td class="l"><select data-id="${esc(p.id)}" data-k="merge"><option value="">—</option>${ps.filter(x => x.id !== p.id).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></td>` : ''}</tr>`).join('')}
     </tbody></table></div>`;
   main().onchange = async e => {
     const t = e.target, id = t.dataset.id; if (!id) return;
     const p = state.players.find(x => x.id === id);
+    if (t.dataset.k === 'join') { await setJoinWeek(id, Math.max(1, parseInt(t.value, 10) || 1)); return; }
     if (t.dataset.k === 'merge') { if (t.value) await mergePlayers(p, state.players.find(x => x.id === t.value)); else return; return; }
     if (t.dataset.k === 'name') {
       const nn = t.value.trim();
@@ -850,6 +891,26 @@ function renderPlayers() {
     if (t.dataset.k === 'active') p.active = t.checked;
     await state.store.savePlayer(state.clan.id, p);
   };
+}
+
+/** Primer registro de la temporada actual en que aparece el jugador, con su semana de entrada. */
+function firstEntry(pid) {
+  const season = latestSnap()?.season;
+  const snap = state.snapshots.find(s => s.season === season && s.entries?.[pid]);
+  return snap && { snap, join: joinWeekOf(snap.entries[pid], snap, perWeek()) };
+}
+/** Cambia "Desde sem." de un jugador: rehace semanas y no hechos automáticos de su primer registro de la temporada. */
+async function setJoinWeek(pid, j) {
+  const f = firstEntry(pid); if (!f) return;
+  const { snap } = f, e = snap.entries[pid];
+  const prev = previousSnapshot(state.snapshots, snap);
+  // si estaba en el registro anterior (y no es base rehecha) sus semanas son las del intervalo: no aplica
+  if (prev?.entries?.[pid] && !e.rebase) return;
+  const weekNo = snap.weekNo ?? 1, join = Math.min(weekNo, j), weeks = weekNo - join + 1;
+  const atk = ATK.reduce((s, k) => s + (e[k] ?? 0), 0);
+  const n = { ...e, joinWeek: join, weeks, ...(e.undoneManual ? {} : { undone: Math.max(0, perWeek() * weeks - atk) }) };
+  await state.store.saveSnapshot(state.clan.id, { date: snap.date, season: snap.season, weekNo, possibleAttacks: snap.possibleAttacks, entries: { ...snap.entries, [pid]: n } });
+  await reloadData(); renderPlayers();
 }
 
 /** Une `src` (p. ej. creado por un nombre mal leído) en `dst`: mueve sus registros, guarda su nombre como alias y lo borra. */

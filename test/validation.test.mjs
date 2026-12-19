@@ -68,6 +68,23 @@ const stm = seasonTable([s5, m6, m7], 'T', {}, 9).find(x => x.pid === 'v');
 ok('merge: temporada de 7 semanas con 58 ataques y 5 no hechos', stm.weeks === 7 && stm.atk === 58 && stm.undone === 5);
 ok('merge: no une si aparecen juntos en un registro', mergePlayerSnapshots([s5, { ...s6, entries: { ...s6.entries, v: mk(31, 5, 5) } }], 'x', 'v', 'V', 9).conflicts.join() === '2026-12-05');
 
+// --- recalcular temporada: semana de la base mal adivinada inventaba 18 no hechos ---
+const { recalcSeason, topAttacks, suggestWeekNo, defaultJoinWeek } = await import(base + 'stats.js');
+const b0 = { date: '2026-11-28', season: 'T', weekNo: 6, possibleAttacks: 54, entries: { a: mk(36, 0, 0, { weeks: 6, undone: 18 }), c: mk(30, 6, 0, { weeks: 6, undone: 18 }), m: mk(20, 0, 0, { weeks: 6, undone: 5, undoneManual: true }) } };
+const b1 = { date: '2026-12-19', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { a: mk(63, 0, 0, { weeks: 1, undone: 0 }), c: mk(57, 6, 0, { weeks: 1, undone: 0 }), z: mk(32, 4, 0, { weeks: 1, undone: 0 }) } };
+ok('antes: 18 no hechos inventados', seasonTable([b0, b1], 'T', {}, 9).find(x => x.pid === 'a').undone === 18);
+const rc = recalcSeason([b0, b1], 'T', 9);
+const r0 = rc.find(x => x.date === '2026-11-28'), r1 = rc.find(x => x.date === '2026-12-19') || b1;
+ok('recalc: la base pasa a la semana 4 (36 ÷ 9)', r0.weekNo === 4 && r0.entries.a.weeks === 4 && r0.entries.a.undone === 0);
+ok('recalc: respeta no hechos editados a mano', r0.entries.m.undone === 5);
+const sa = seasonTable([r0, r1], 'T', {}, 9);
+ok('recalc: 63 ataques en 7 semanas = 0 no hechos', sa.find(x => x.pid === 'a').undone === 0 && sa.find(x => x.pid === 'a').weeks === 7);
+ok('recalc: nuevo con 36 ataques cuenta 4 semanas y 0 no hechos', r1.entries.z.weeks === 4 && r1.entries.z.undone === 0);
+ok('topAttacks ignora una sola fila inflada', topAttacks([113, 63, 63, 40]) === 63);
+ok('semana por ataques aunque se salten cargas', suggestWeekNo({ date: '2026-11-28', weekNo: 4 }, '2026-12-19', 7) === 7 && suggestWeekNo({ date: '2026-11-28', weekNo: 4 }, '2026-12-19', 4) === 7);
+ok('entrada por defecto: inicio del periodo (faltantes = no hechos)', defaultJoinWeek(3, 7, 4, 9).week === 5 && !defaultJoinWeek(3, 7, 4, 9).forced && defaultJoinWeek(3, 7, 4, 9).byAttacks === 7);
+ok('entrada forzada por ataques que no caben', defaultJoinWeek(63, 7, 4, 9).week === 1 && defaultJoinWeek(63, 7, 4, 9).forced);
+
 if (process.argv[2] === 'unit') process.exit();
 
 // --- interfaz ---
