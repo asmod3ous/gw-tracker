@@ -35,7 +35,7 @@ await up('c.png'); await setDate('2026-11-28');
 ok('revisión con 7 filas', R().length === 7);
 ok('semana según los ataques (43 ÷ 9 → 5), no por fecha', doc.querySelector('#rWeek').value === '5');
 const gi = R().indexOf('Gx99');
-ok('cambio de nick sugerido por números (Gx99 ≈ Zeta6)', /¿Es Zeta6 con otro nick\?/.test(txt()) && !!doc.querySelector(`[data-assign="${gi}"]`));
+ok('cambio de nick sugerido por números (Gx99 ≈ Zeta6)', /¿Es Zeta6\? Nombre mal leído o cambio de nick/.test(txt()) && !!doc.querySelector(`[data-assign="${gi}"]`));
 doc.querySelector(`[data-assign="${gi}"]`).click(); await sleep(100);
 ok('asignado a Zeta6', doc.querySelector(`select[data-i="${gi}"][data-k=playerId]`).value === 'p5');
 doc.querySelector('#save').click(); await sleep(600);

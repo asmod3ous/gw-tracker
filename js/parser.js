@@ -122,6 +122,8 @@ export function parseScreenshot(lines, width, height) {
   const nameAbove = r => body
       .filter(l => l !== r && !RANK_RE.test(l.text) && cx(l.bbox) < splitNameStats
         && Math.abs(l.bbox.x0 - r.bbox.x0) < tolX
+        // un trozo del avatar leído como texto ("4" sobre el engranaje del marco) no es el nombre: muy alto o de 1 carácter
+        && l.bbox.y1 - l.bbox.y0 <= medH * 1.6 && [...cleanName(l.text)].length >= 2
         && l.bbox.y1 <= r.bbox.y0 + (r.bbox.y1 - r.bbox.y0) * 0.5
         && r.bbox.y0 - l.bbox.y1 < (r.bbox.y1 - r.bbox.y0) * 2.5)
       .sort((a, b) => b.bbox.y1 - a.bbox.y1)[0];
@@ -294,7 +296,9 @@ export function parseStatCell(text) {
 export function refineRow(row, { nameText, nameConf, offText, defText, trusted = {} }) {
   const r = { ...row, off: { ...row.off }, def: { ...row.def } };
   const nm = cleanName(nameText || '');
-  if (nm && (nameConf ?? 0) >= (row.nameConf ?? 0) - 5) { r.name = nm; r.nameConf = Math.round(nameConf ?? 0); }
+  // la lectura del recorte gana si es al menos tan segura, o si la de la pasada 1 es un fragmento (1-2 caracteres)
+  const frag = [...(row.name || '')].length < 3 && [...nm].length >= 3;
+  if (nm && (frag || (nameConf ?? 0) >= (row.nameConf ?? 0) - 5)) { r.name = nm; r.nameConf = Math.round(nameConf ?? 0); }
   const conflicts = [];
   for (const [side, txt] of [['off', offText], ['def', defText]]) {
     if (txt == null) continue;
