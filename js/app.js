@@ -21,7 +21,7 @@ function heat(v) { // rojo -> blanco -> verde, como la planilla
 const STAT_LABEL = { ow: 'W', od: 'D', ol: 'L', dw: 'W', dd: 'D', dl: 'L' };
 
 // ---------- estado ----------
-const state = { comms: [], nick: null, glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
+const state = { pre: null, comms: [], nick: null, glob: { admin: false, viewer: false }, allClans: [], store: null, user: null, clans: [], clan: null, players: [], snapshots: [], tab: 'season', review: null };
 
 async function boot() {
   const sel = $('#lang'); sel.value = getLang();
@@ -39,9 +39,13 @@ async function boot() {
     state.user = user;
     renderAuth();
     if (!user) return renderLogin();
+    // mientras se lee el perfil y la lista de clanes, ya se van pidiendo los datos del último clan abierto
+    const last = localStorage.getItem('gwt.clan');
+    state.pre = last ? { id: last, p: fetchClan(last).catch(e => { console.error(e); return null; }) } : null;
     if (state.store.mode === 'firebase') {
-      state.nick = await state.store.registerProfile().catch(e => { console.error(e); return null; });
-      state.glob = await state.store.globalRole(); renderDiag();
+      [state.nick, state.glob] = await Promise.all([
+        state.store.registerProfile().catch(e => { console.error(e); return null; }), state.store.globalRole()]);
+      renderDiag();
       if (!state.nick) return renderNickGate(); // el nick es obligatorio antes de entrar o pedir unirse a un clan
     }
     await loadClans();
@@ -125,20 +129,21 @@ function renderLogin() {
 }
 
 async function loadClans() {
-  state.clans = await state.store.myClans();
-  if (state.store.mode === 'firebase') await state.store.syncNick(state.clans).catch(console.error);
-  if (state.glob.admin || state.glob.viewer) {
-    const all = await state.store.listAllClans();
-    const mine = new Set(state.clans.map(c => c.id));
-    state.clans = [...state.clans, ...all.filter(c => !mine.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true }))];
-  }
-  state.comms = state.store.mode === 'firebase' ? await state.store.myCommunities().catch(e => { console.error(e); return []; }) : [];
-  if (!state.glob.admin) { // admins de comunidad: ven en solo lectura los clanes de su comunidad
-    for (const cm of state.comms) {
-      const have = new Set(state.clans.map(c => c.id));
-      const cc = await state.store.listCommunityClans(cm.id).catch(() => []);
-      state.clans = [...state.clans, ...cc.filter(c => !have.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true }))];
-    }
+  // todo en paralelo: cada lectura secuencial era un viaje más a Firebase con la pantalla en "Cargando…"
+  const fb = state.store.mode === 'firebase';
+  const [mine, all, comms] = await Promise.all([
+    state.store.myClans(),
+    state.glob.admin || state.glob.viewer ? state.store.listAllClans() : [],
+    fb ? state.store.myCommunities().catch(e => { console.error(e); return []; }) : [],
+  ]);
+  if (fb) state.store.syncNick(mine).catch(console.error); // mantenimiento: no hace falta esperarlo
+  state.comms = comms;
+  // admins de comunidad: ven en solo lectura los clanes de su comunidad
+  const commClans = state.glob.admin ? [] : await Promise.all(comms.map(cm => state.store.listCommunityClans(cm.id).catch(() => [])));
+  state.clans = [...mine];
+  for (const list of [all, ...commClans]) {
+    const have = new Set(state.clans.map(c => c.id));
+    state.clans.push(...list.filter(c => !have.has(c.id)).map(c => ({ ...c, role: 'viewer', global: true })));
   }
   document.querySelector('#tabs [data-tab=admin]').hidden = !state.glob.admin;
   document.querySelector('#tabs [data-tab=community]').hidden = !(state.glob.admin || state.comms.length);
@@ -186,16 +191,26 @@ function renderNoClan(code = '') {
   };
 }
 
+/** Clan, jugadores y registros en paralelo. Jugadores/registros quedan en null si las reglas no dejan leerlos (solicitud pendiente). */
+function fetchClan(id) {
+  const s = state.store;
+  return Promise.all([s.getClan(id), s.listPlayers(id).catch(() => null), s.listSnapshots(id).catch(() => null)]);
+}
+
 async function openClan(id) {
   localStorage.setItem('gwt.clan', id);
-  state.clan = await state.store.getClan(id);
+  const pre = state.pre?.id === id ? await state.pre.p : null;
+  state.pre = null;
+  const [clan, players, snapshots] = pre || await fetchClan(id);
+  state.clan = clan;
   if (!['owner', 'editor', 'viewer'].includes(state.clan?.role)) {
     $('#tabs').hidden = true;
     main().innerHTML = `<div class="card"><h2>${esc(state.clan?.name || 'Clan')}</h2><p>Tu solicitud está pendiente. El dueño del clan debe aceptarte en la pestaña <b>Clan</b>. Cuando lo haga, verás el dashboard y las tablas de tu clan.</p><button id="retry">Volver a comprobar</button></div>`;
     $('#retry').onclick = () => loadClans();
     return;
   }
-  await reloadData();
+  if (players && snapshots) { state.players = players; state.snapshots = sortSnapshots(snapshots); }
+  else await reloadData();
   $('#tabs').hidden = false;
   document.querySelector('#tabs [data-tab=upload]').hidden = !canEdit();
   renderWho();
