@@ -27,7 +27,9 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input.url;
   if (url.startsWith('https://discord.com/api/v10/webhooks/')) { edits.push(init.body instanceof FormData ? JSON.parse(init.body.get('payload_json')) : JSON.parse(init.body)); return Response.json({ id: 'm' }); }
-  if (/\/channels\/\d+\/messages$/.test(url) && init.method === 'POST') { const id = String(++msgSeq); stored.push({ id, content: JSON.parse(init.body.get('payload_json')).content }); return Response.json({ id, attachments: [{ url: `https://cdn.discordapp.com/attachments/${id}/f.png?ex=ffffffff` }] }); }
+  if (url.includes('/channels/40300/messages')) return Response.json({ message: 'Missing Access' }, { status: 403 });
+  if (/\/guilds\/\d+$/.test(url)) return Response.json({ id: url.split('/').pop(), name: 'Server ' + url.split('/').pop() });
+  if (/\/channels\/\d+\/messages$/.test(url) && init.method === 'POST') { if (!(init.body instanceof FormData)) { stored.push({ id: 'txt', channel: url.split('/').at(-2), content: JSON.parse(init.body).content }); return Response.json({ id: '1' }); } const id = String(++msgSeq); stored.push({ id, content: JSON.parse(init.body.get('payload_json')).content }); return Response.json({ id, attachments: [{ url: `https://cdn.discordapp.com/attachments/${id}/f.png?ex=ffffffff` }] }); }
   if (/\/channels\/\d+\/messages\/\d+$/.test(url)) { const id = url.split('/').pop(); return Response.json({ id, attachments: [{ url: `https://cdn.discordapp.com/attachments/${id}/f.png?ex=ffffffff` }] }); }
   if (url.startsWith('https://api.github.com/')) { dispatched.push(JSON.parse(init.body).inputs.job); return new Response(null, { status: 204 }); }
   if (url.startsWith('https://cdn.test/')) return new Response(files[url]);
@@ -39,8 +41,8 @@ globalThis.caches = { default: { match: async () => null, put: async () => {} } 
 // ---------- interacciones firmadas ----------
 const sign = async body => { const t = String(Math.floor(Date.now() / 1000)); const s = Buffer.from(await crypto.subtle.sign('Ed25519', kp.privateKey, new TextEncoder().encode(t + body))).toString('hex'); return { t, s }; };
 let seq = 0;
-async function cmd(name, opts = {}, { user = 'u1', nick = 'Gus', perms = '0', attachments = {} } = {}) {
-  const it = { type: 2, id: String(++seq), token: 'tok' + seq, guild_id: '222', member: { nick, permissions: perms, user: { id: user, username: nick } },
+async function cmd(name, opts = {}, { user = 'u1', nick = 'Gus', perms = '0', attachments = {}, guild = '222' } = {}) {
+  const it = { type: 2, id: String(++seq), token: 'tok' + seq, guild_id: guild, member: { nick, permissions: perms, user: { id: user, username: nick } },
     data: { name, options: Object.entries(opts).map(([k, v]) => ({ name: k, value: v, type: attachments[v] ? 11 : typeof v === 'number' ? 4 : 3 })), resolved: { attachments } } };
   const body = JSON.stringify(it), { t, s } = await sign(body), waits = [];
   const res = await worker.fetch(new Request('https://bot.test/interactions', { method: 'POST', body, headers: { 'x-signature-ed25519': s, 'x-signature-timestamp': t } }), env, { waitUntil: p => waits.push(p) });
@@ -126,13 +128,45 @@ const job = await fsx.get('botJobs/' + dispatched[0]);
 ok('el job guarda el token (no va al workflow)', job?.token === 'tok' + seq && job.kind === 'zones' && job.gid === war2.id);
 r = await cmd('upload-zones', { image1: 'x' }, { attachments: { x: { url: 'https://cdn.test/a.txt', filename: 'a.txt', content_type: 'text/plain' } } });
 ok('/upload-zones rechaza no-imágenes', r.res.data?.flags === 64);
-r = await cmd('zones', {}, {}); // otra guild
-{
-  const it = { type: 2, id: 'x', token: 't', guild_id: '999', member: { user: { id: '1' } }, data: { name: 'zones' } };
-  const body = JSON.stringify(it), { t, s } = await sign(body);
-  const res = await (await worker.fetch(new Request('https://bot.test/', { method: 'POST', body, headers: { 'x-signature-ed25519': s, 'x-signature-timestamp': t } }), env, {})).json();
-  ok('otro servidor de Discord se rechaza', /home server/.test(res.data.content));
-}
+// ---------- otros servidores ----------
+const ADM = String(1 << 5);
+r = await cmd('zones', {}, { guild: '55555' });
+ok('servidor sin vincular: pide /setup', /not linked to a clan/.test(r.text), r.text);
+await fsx.set('clans/clanB', { name: 'Clan B' });
+r = await cmd('setup', { clan: 'clanB', storage: '66666' }, { guild: '55555' });
+ok('/setup sin Manage Server se niega', r.res.data?.flags === 64 && /Manage Server/.test(r.res.data.content));
+r = await cmd('setup', { clan: 'nope', storage: '66666' }, { guild: '55555', perms: ADM });
+ok('/setup con código malo', /No clan with code/.test(r.text), r.text);
+r = await cmd('setup', { clan: 'clanB', storage: '40300' }, { guild: '55555', perms: ADM });
+ok('/setup sin permisos en el canal lo explica', /can't post in/.test(r.text), r.text);
+r = await cmd('setup', { clan: 'clanB', storage: '66666' }, { guild: '55555', perms: ADM });
+ok('/setup queda pendiente', /Request sent/.test(r.text) && (await fsx.get('discordGuilds/55555'))?.status === 'pending', r.text);
+ok('/setup avisa en el canal de casa', stored.some(m => m.channel === '33333' && /approve-server server:55555/.test(m.content)));
+r = await cmd('zones', {}, { guild: '55555' });
+ok('pendiente: espera aprobación', /waiting for the bot owner/.test(r.text), r.text);
+r = await cmd('approve-server', { server: '55555' }, { guild: '55555', perms: ADM });
+ok('/approve-server fuera de casa se niega', /owner's server/.test(r.res.data?.content || ''));
+r = await cmd('approve-server', { server: '55555' }, { perms: ADM });
+ok('/approve-server aprueba', /Approved/.test(r.text) && (await fsx.get('discordGuilds/55555'))?.status === 'active', r.text);
+r = await cmd('servers', {}, { perms: ADM });
+ok('/servers lista', /Server 55555/.test(r.text) && /Clan B/.test(r.text), r.text);
+r = await cmd('create-war', { enemy: 'Rival B' }, { guild: '55555', perms: ADM });
+const gwB = await new GW(fsx, 'clanB').war();
+ok('otro servidor crea la GW en SU clan', gwB?.enemy === 'Rival B' && (await gw.war()).enemy === 'Otros');
+await new GW(fsx, 'clanB').saveZone(gwB.id, '2', { image: '', towers, by: 't' });
+r = await cmd('send-wardata', { image: 'att9', tower: 'z2-1' }, { guild: '55555', attachments: { att9: { url: 'https://cdn.test/duel.png', filename: 'duel.png', content_type: 'image/png' } } });
+ok('otro servidor: captura en su canal', (await new GW(fsx, 'clanB').reportImage(gwB.id, (await new GW(fsx, 'clanB').reports(gwB.id))[0].id)).includes('/img/66666/'), r.text);
+im = await worker.fetch(new Request('https://bot.test/img/66666/1234567'), env, {});
+ok('/img del canal aprobado funciona', im.status === 302);
+r = await cmd('upload-zones', { image1: 'm1' }, { guild: '55555', perms: ADM, attachments: { m1: { url: 'https://cdn.test/map.png', filename: 'map.png', content_type: 'image/png' } } });
+const jobB = await fsx.get('botJobs/' + dispatched.at(-1));
+ok('job del otro servidor lleva su clan y canal', jobB.clanId === 'clanB' && jobB.storageChannelId === '66666');
+await fsx.delete('botJobs/' + dispatched.at(-1)); dispatched.pop();
+r = await cmd('approve-server', { server: '55555', action: 'revoke' }, { perms: ADM });
+im = await worker.fetch(new Request('https://bot.test/img/66666/7654321'), env, {});
+ok('revocar corta comandos e imágenes', im.status === 404 && /not linked|waiting/.test((await cmd('zones', {}, { guild: '55555' })).text));
+r = await cmd('setup', { clan: 'clanA', storage: '66666' }, { perms: ADM });
+ok('/setup en el servidor de casa no hace falta', /home server/.test(r.res.data?.content || ''));
 
 // OCR real (opcional)
 if (process.env.MAP) {

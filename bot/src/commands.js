@@ -1,7 +1,7 @@
 // Comandos de barra del bot (en inglés). Se registran con `node register.mjs` (lo hace el deploy).
 // default_member_permissions "32" = Manage Server: create-war y upload-zones quedan solo para admins por defecto;
 // se puede abrir a un rol en Ajustes del servidor → Integraciones → (el bot) sin tocar el código.
-const STR = 3, INT = 4, ATT = 11;
+const STR = 3, INT = 4, CH = 7, ATT = 11;
 const war = { type: INT, name: 'war', description: 'GW number (default: the latest war)', min_value: 1, max_value: 9999 };
 const tower = (required = true) => ({ type: STR, name: 'tower', description: 'Tower code, e.g. z1-10 (zone 1, tower 10)', required, max_length: 8 });
 
@@ -22,4 +22,12 @@ export const COMMANDS = [
   { name: 'call', description: 'Call (reserve) a tower so nobody else attacks it', options: [tower(), { type: STR, name: 'note', description: 'Optional note', max_length: 100 }] },
   { name: 'uncall', description: 'Release a tower you called', options: [tower()] },
   { name: 'calls', description: 'List the called towers of the current war' },
+  // otros servidores: vincular su clan (lo aprueba el dueño del bot desde su servidor)
+  { name: 'setup', description: 'Link this server to your clan (needs the bot owner\'s approval)', default_member_permissions: '32', options: [
+    { type: STR, name: 'clan', description: 'Clan invite code (shown on the website)', required: true, max_length: 40 },
+    { type: CH, name: 'storage', description: 'PRIVATE text channel where the bot stores screenshots', required: true, channel_types: [0] }] },
+  { name: 'servers', description: 'Bot owner: list servers using the bot', default_member_permissions: '32' },
+  { name: 'approve-server', description: 'Bot owner: approve or revoke a server', default_member_permissions: '32', options: [
+    { type: STR, name: 'server', description: 'Server ID (see /servers)', required: true, max_length: 25 },
+    { type: STR, name: 'action', description: 'approve (default) or revoke', choices: [{ name: 'approve', value: 'approve' }, { name: 'revoke', value: 'revoke' }] }] },
 ];
