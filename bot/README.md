@@ -22,10 +22,10 @@ gastar la cuota de Firestore.
 | `/upload-zones image1 [image2] [image3]` | Sube los mapas de las zonas; la zona se detecta sola (barra de abajo a la derecha). OCR ~1 min. Volver a subir una zona conserva la info de sus torres. |
 | `/help [command] [language]` | Instalación paso a paso para otro servidor (con el link de invitación) y resumen de comandos; con `command:` la ayuda detallada y ejemplos de ese comando. En español si Discord está en español. Solo lo ve quien lo pide. |
 | `/zones [war]` | Resumen por zona (torres, con info, calleadas) y el link público (si venció, crea uno nuevo). |
-| `/send-wardata image [tower] [notes]` | Captura del duelo (VS). Sin `tower` el OCR lee al defensor y la asigna a su torre; con `tower:z1-10` se guarda al tiro. |
-| `/tower z1-10 [war]` | Info de una torre: defensor, call, notas y las últimas 4 capturas. |
-| `/call z1-10 [note]` | Reserva la torre. Si otro ya la calleó, avisa quién y desde cuándo. |
-| `/uncall z1-10` | Libera la torre (quien la calleó o un admin). |
+| `/send-wardata image [tower] [notes]` | Captura del duelo (VS). Sin `tower` el OCR lee al defensor y la asigna a su torre; con `tower:A3` se guarda al tiro. |
+| `/tower A3 [war]` | Info de una torre: defensor, call, notas y las últimas 4 capturas. |
+| `/call A3 [note]` | Reserva la torre. Si otro ya la calleó, avisa quién y desde cuándo. |
+| `/uncall A3` | Libera la torre (quien la calleó o un admin). |
 | `/calls` | Torres calleadas de la GW actual. |
 | `/free [zone]` | Torres **sin callear**, separadas por zona (✅ = ya tiene info). |
 
@@ -37,8 +37,7 @@ gastar la cuota de Firestore.
 | `/servers` | Tú, en tu servidor: lista los servidores que usan el bot y su estado. |
 | `/approve-server server:<id> [action:revoke]` | Tú, en tu servidor: aprueba (o corta) un servidor. |
 
-**Numeración de torres**: `z1-1` es el bastión; el resto va por filas del mapa, de arriba abajo y de izquierda a
-derecha (`js/towers.js`). El sitio muestra el mismo número en el mapa y en la lista.
+**Nombres de torres**: zonas `A` = Left, `B` = Mid, `C` = Right. `Amain` = bastión, `AF1` = fortaleza de más a la derecha (la fort2 del juego), `AF2` = la otra, `A1`…`A7` = torres por filas, de arriba abajo y de izquierda a derecha (`js/towers.js`, diagrama en `img/tower-names.jpg`). El sitio muestra los mismos nombres. `z1-5` sigue funcionando como alias. Los mapas guardados antes de las fortalezas se marcan con *Actions → Bot migrate forts* (primero sin *apply*: solo muestra qué haría).
 
 `/create-war` y `/upload-zones` vienen solo para quienes tienen *Gestionar servidor*. Para abrirlos a un rol:
 Ajustes del servidor → Integraciones → el bot → elige el comando y agrega el rol.

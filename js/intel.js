@@ -3,14 +3,14 @@
 // qué torres ya tienen info.
 import { t, getLang, loadingHtml } from './i18n.js';
 import { matchTower, keepTowerIds } from './intel-core.js';
-import { orderTowers } from './towers.js';
+import { orderTowers, zoneTitle } from './towers.js';
 import { similarity, minScore } from './match.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rid = () => Math.random().toString(36).slice(2, 9);
 const ZONES = ['1', '2', '3'];
-const zoneLabel = z => t('Zona {z}', { z });
+const zoneLabel = z => zoneTitle(z); // Left (A), Mid (B), Right (C): mismos nombres que el bot
 const fmtDate = ms => ms ? new Date(ms).toISOString().slice(0, 10) : '';
 
 /** Estado de la pestaña (vive mientras la app esté abierta). */
@@ -195,7 +195,7 @@ function rematchDuels() {
 function towerOptions(sel) {
   const tz = towersByZone();
   return `<option value="">${t('Elegir torre…')}</option>` + ZONES.filter(z => tz[z].length).map(z => `<optgroup label="${esc(zoneLabel(z))}">${
-    tz[z].map(tw => `<option value="${z}|${esc(tw.id)}" ${sel === z + '|' + tw.id ? 'selected' : ''}>${esc(tw.name || '?')}${tw.stronghold ? ' ★' : ''}</option>`).join('')}</optgroup>`).join('');
+    orderTowers(tz[z], z).map(tw => `<option value="${z}|${esc(tw.id)}" ${sel === z + '|' + tw.id ? 'selected' : ''}>${tw.code} · ${esc(tw.name || '?')}</option>`).join('')}</optgroup>`).join('');
 }
 
 /** Otras lecturas del OCR como sugerencias del campo (al hacer clic se pueden elegir). Devuelve ` list="id">…<datalist…` */
@@ -205,12 +205,14 @@ function altList(id, alts = [], cur = '') {
 }
 
 function mapEditor(it, idx) {
+  // nombre de cada torre (Amain, AF1, A3…), el mismo del bot; sin zona elegida solo la parte de la torre
+  const code = Object.fromEntries(orderTowers(it.towers.map((tw, j) => ({ ...tw, j })), it.zone || '').map(tw => [tw.j, tw.code]));
   return `<div class="mapwrap" data-map="${idx}"><img src="${it.image}" alt="">
-    ${it.towers.map((tw, j) => `<span class="mk ${tw.stronghold ? 'sh' : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${j + 1}</span>`).join('')}</div>
+    ${it.towers.map((tw, j) => `<span class="mk ${tw.stronghold ? 'sh' : ''} ${tw.fort ? 'ft' : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${code[j]}</span>`).join('')}</div>
     <p class="muted small">Haz clic en el mapa para agregar una torre que no se detectó.</p>
-    <div class="towers">${it.towers.map((tw, j) => `<div class="row tw"><span class="mk-n">${j + 1}</span>
+    <div class="towers">${it.towers.map((tw, j) => `<div class="row tw"><span class="mk-n">${code[j]}</span>
       <input data-map="${idx}" data-tw="${j}" value="${esc(tw.name)}" maxlength="24" placeholder="Nombre" class="${!tw.name || (tw.conf != null && tw.conf < 70) ? 'dubious' : ''}"${altList(`dl-${idx}-${j}`, tw.alts, tw.name)}>
-      ${tw.stronghold ? `<span class="badge">${t('bastión')}</span>` : ''}
+      ${tw.stronghold ? `<span class="badge">${t('bastión')}</span>` : `<label class="small" title="${t('Fortaleza (ícono de torre alta)')}"><input type="checkbox" data-fort="${idx}|${j}" ${tw.fort ? 'checked' : ''}> ${t('fortaleza')}</label>`}
       <button data-del-map="${idx}" data-tw="${j}" title="Quitar torre">✕</button></div>`).join('')}</div>`;
 }
 
@@ -245,6 +247,7 @@ function bindMapEditor(root, getItem, redraw) {
     redraw();
   }));
   root.querySelectorAll('input[data-tw]').forEach(inp => inp.addEventListener('change', () => { getItem(inp.dataset.map).towers[inp.dataset.tw].name = inp.value.trim(); }));
+  root.querySelectorAll('[data-fort]').forEach(c => c.addEventListener('change', () => { const [m, j] = c.dataset.fort.split('|'); const tw = getItem(m).towers[j]; if (c.checked) tw.fort = true; else delete tw.fort; redraw(); }));
   root.querySelectorAll('[data-del-map]').forEach(b => b.addEventListener('click', () => { getItem(b.dataset.delMap).towers.splice(+b.dataset.tw, 1); redraw(); }));
 }
 
@@ -303,7 +306,7 @@ function bindEdit(ctx) {
   $('#eSave').onclick = async () => {
     $('#eSave').disabled = true;
     try {
-      const towers = S.edit.towers.map(tw => ({ id: tw.id, name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) }));
+      const towers = S.edit.towers.map(tw => ({ id: tw.id, name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}), ...(tw.fort ? { fort: true } : {}) }));
       await ctx.store.saveZone(ctx.clan.id, S.gid, S.edit.zone, { image: S.edit.image, towers });
       S.zones[S.edit.zone] = { image: S.edit.image, towers }; S.edit = null; draw(ctx);
     } catch (e) { console.error(e); $('#eMsg').textContent = e.message; $('#eSave').disabled = false; }
@@ -316,15 +319,15 @@ function zoneHtml(ctx, z) {
   const orphan = S.reports.filter(r => r.zone === z && !(zd?.towers || []).some(tw => tw.id === r.towerId));
   if (!zd) return `<div class="card"><h3>${esc(zoneLabel(z))}</h3><p class="muted">${t('Sin mapa todavía.')}</p>${orphanHtml(ctx, orphan)}</div>`;
   // mismo número que usa el bot de Discord (/tower z1-10)
-  const towers = orderTowers(zd.towers);
+  const towers = orderTowers(zd.towers, z);
   return `<div class="card"><div class="row"><h3 style="margin:0">${esc(zoneLabel(z))}</h3>
       <span class="muted">${t('{a}/{b} con info', { a: zd.towers.filter(tw => reportsOf(z, tw.id).length).length, b: zd.towers.length })}</span>
       ${ctx.canEdit() ? `<button data-edit-zone="${z}">${t('Editar torres')}</button>` : ''}</div>
     <div class="mapwrap view"><img src="${zd.image}" alt="">
-      ${towers.map(tw => { const n = reportsOf(z, tw.id).length; return `<span class="mk ${n ? 'has' : 'none'} ${tw.stronghold ? 'sh' : ''}" data-open="${z}|${esc(tw.id)}" title="${esc(`z${z}-${tw.n} ${tw.name}`)}${n ? ` (${esc(t('{n} captura(s)', { n }))})` : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${tw.n}</span>`; }).join('')}</div>
+      ${towers.map(tw => { const n = reportsOf(z, tw.id).length; return `<span class="mk ${n ? 'has' : 'none'} ${tw.stronghold ? 'sh' : ''} ${tw.fort ? 'ft' : ''}" data-open="${z}|${esc(tw.id)}" title="${esc(`${tw.code} ${tw.name}`)}${n ? ` (${esc(t('{n} captura(s)', { n }))})` : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${tw.code}</span>`; }).join('')}</div>
     <table class="tw-list"><tbody>${towers.map(tw => {
       const reps = reportsOf(z, tw.id), key = z + '|' + tw.id, open = S.open === key;
-      return `<tr class="${reps.length ? '' : 'muted'}" data-open="${key}" style="cursor:pointer"><td class="l">${reps.length ? '✅' : '⬜'} <span class="muted small">z${z}-${tw.n}</span> ${esc(tw.name || '?')}${tw.stronghold ? ` <span class="badge">${t('bastión')}</span>` : ''}</td><td>${reps.length ? t('{n} captura(s)', { n: reps.length }) : t('sin info')}</td></tr>
+      return `<tr class="${reps.length ? '' : 'muted'}" data-open="${key}" style="cursor:pointer"><td class="l">${reps.length ? '✅' : '⬜'} <span class="muted small">${tw.code}</span> ${esc(tw.name || '?')}${tw.stronghold ? ` <span class="badge">${t('bastión')}</span>` : tw.fort ? ` <span class="badge">${t('fortaleza')}</span>` : ''}</td><td>${reps.length ? t('{n} captura(s)', { n: reps.length }) : t('sin info')}</td></tr>
         ${open ? `<tr><td colspan="2" class="l">${reportsHtml(ctx, reps)}</td></tr>` : ''}`;
     }).join('')}</tbody></table>${orphanHtml(ctx, orphan)}</div>`;
 }

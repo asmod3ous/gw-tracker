@@ -38,7 +38,7 @@ const defInp = doc.querySelector('[data-def="3"]'); defInp.value = 'Rompe94'; fi
 ok('nombre del defensor corregido -> Rompe94', /Rompe94/.test(doc.querySelectorAll('select[data-tower]')[2].selectedOptions[0].textContent));
 // asignar el tercero a mano a Igna
 towerSel = [...doc.querySelectorAll('select[data-tower]')];
-const opt = [...towerSel[2].options].find(o => o.textContent === 'Igna'); towerSel[2].value = opt.value; fire(towerSel[2], 'change'); await sleep(100);
+const opt = [...towerSel[2].options].find(o => o.textContent.endsWith(' · Igna')); towerSel[2].value = opt.value; fire(towerSel[2], 'change'); await sleep(100);
 doc.querySelector('[data-notes="3"]').value = 'Velocidad 280'; fire(doc.querySelector('[data-notes="3"]'), 'change');
 doc.querySelector('#iSave').click(); await sleep(400);
 const db = JSON.parse(w.localStorage.getItem('gwt')).clans.c1.gwars;
@@ -57,7 +57,7 @@ const before = g.zones['3'].towers.map(t => t.id).sort().join();
 ok('marcadores verdes para torres con info', doc.querySelectorAll('.mapwrap.view .mk.has').length === 3);
 // inglés
 const sel = doc.querySelector('#lang'); sel.value = 'en'; fire(sel, 'change'); await sleep(300);
-ok('inglés: pestaña y textos', /Enemy intel/.test(doc.querySelector('#tabs').textContent) && /Zone 3/.test(txt()) && /with intel/.test(txt()));
+ok('inglés: pestaña y textos', /Enemy intel/.test(doc.querySelector('#tabs').textContent) && /Right \(C\)/.test(txt()) && /with intel/.test(txt()));
 sel.value = 'es'; fire(sel, 'change'); await sleep(200);
 // link público
 doc.querySelector('#shOn').click(); await sleep(200);

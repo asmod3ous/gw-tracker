@@ -83,9 +83,13 @@ await gw.saveZone(war2.id, '1', { image: 'https://bot.test/img/33333/1234567', t
 r = await cmd('zones');
 ok('/zones muestra zona 1 con 4 torres', /4 towers/.test(r.text) && r.text.includes('?g='), r.text);
 r = await cmd('tower', { tower: 'z1-2' });
-ok('/tower z1-2 = Beta (fila de arriba, izquierda)', r.text.includes('z1-2 · Beta'), r.text);
+ok('/tower z1-2 (formato viejo) = Beta = A1', r.text.includes('A1 · Beta'), r.text);
+r = await cmd('tower', { tower: 'a2' });
+ok('/tower a2 = Alpha', r.text.includes('A2 · Alpha'), r.text);
+r = await cmd('tower', { tower: 'Amain' });
+ok('/tower Amain = bastión', r.text.includes('Amain · Boss · stronghold'), r.text);
 r = await cmd('tower', { tower: 'z1-9' });
-ok('/tower torre inexistente', /has 4 towers/.test(r.text), r.text);
+ok('/tower torre inexistente lista los códigos', /Left \(A\) has: `Amain` `A1` `A2` `A3`/.test(r.text), r.text);
 r = await cmd('tower', { tower: 'hola' });
 ok('/tower código malo', /not a tower code/.test(r.text), r.text);
 
@@ -97,7 +101,7 @@ ok('/call repetido avisa que ya está calleada', /already called by \*\*Gus/.tes
 r = await cmd('uncall', { tower: 'z1-3' }, { user: 'u2', nick: 'Otro' });
 ok('/uncall de otro sin permiso se niega', /only they/.test(r.text), r.text);
 r = await cmd('calls');
-ok('/calls lista', /z1-3\*\* Alpha → Gus/.test(r.text), r.text);
+ok('/calls lista (z1-3 viejo = A2)', /A2\*\* Alpha → Gus/.test(r.text), r.text);
 r = await cmd('tower', { tower: 'z1-3' });
 ok('/tower muestra el call', /Called by \*\*Gus/.test(r.text), r.text);
 r = await cmd('uncall', { tower: 'z1-3' }, { user: 'u2', nick: 'Admin', perms: String(1 << 5) });
@@ -108,7 +112,7 @@ ok('/call después de liberar', /called by \*\*Otro/.test(r.text), r.text);
 // send-wardata con torre: sin OCR
 files['https://cdn.test/duel.png'] = new Uint8Array([137, 80, 78, 71]);
 r = await cmd('send-wardata', { image: 'att1', tower: 'z1-4', notes: 'speed 280' }, { attachments: { att1: { url: 'https://cdn.test/duel.png', filename: 'duel.png', content_type: 'image/png' } } });
-ok('/send-wardata tower: guarda al tiro', /Saved to \*\*z1-4\*\* Gamma/.test(r.text), r.text);
+ok('/send-wardata tower: guarda al tiro', /Saved to \*\*A3\*\* Gamma/.test(r.text), r.text);
 const reps = await gw.reports(war2.id);
 ok('reporte guardado con la torre y la imagen del bot', reps.length === 1 && reps[0].towerId === 'c' && reps[0].createdBy === 'discord:u1' && reps[0].nick === 'Gus');
 ok('imagen = URL del bot, no data URL', (await gw.reportImage(war2.id, reps[0].id)) === `https://bot.test/img/33333/${stored.at(-1).id}`);
@@ -136,9 +140,9 @@ ok('/help en inglés por defecto', /Install the bot/.test(JSON.stringify(r.res))
 r = await cmd('help', { command: 'call', language: 'es' });
 ok('/help command:call da la ayuda del comando', /\/call <torre>/.test(JSON.stringify(r.res)) && /Ejemplos/.test(JSON.stringify(r.res)));
 r = await cmd('free');
-ok('/free: zona 1 con 3/4 libres (z1-3 calleada), zonas sin mapa', /Zone 1 · 3\/4 free/.test(r.text) && !/z1-3/.test(r.text) && /✅ `z1-4`/.test(r.text) && /Zone 2.*No map yet/.test(r.text), r.text);
+ok('/free: Left con 3/4 libres (A2 calleada), zonas sin mapa', /Left \(A\) · 3\/4 free/.test(r.text) && !/`A2`/.test(r.text) && /✅ `A3`/.test(r.text) && /Mid \(B\).*No map yet/.test(r.text), r.text);
 r = await cmd('free', { zone: 1 });
-ok('/free zone:1 solo esa zona', /Zone 1/.test(r.text) && !/Zone 2/.test(r.text), r.text);
+ok('/free zone:1 solo esa zona', /Left \(A\)/.test(r.text) && !/Mid/.test(r.text), r.text);
 
 // ---------- otros servidores ----------
 const ADM = String(1 << 5);
@@ -190,6 +194,13 @@ if (process.env.MAP) {
   ok('OCR del mapa guarda la zona', z[zone]?.towers.length >= 5, JSON.stringify(Object.keys(z)));
   ok('la respuesta lista las torres', /towers/.test(JSON.stringify(edits.at(-1))), JSON.stringify(edits.at(-1)).slice(0, 300));
   ok('job borrado', !(await fsx.get('botJobs/' + dispatched[0])));
+  ok('OCR marca 2 fortalezas', z[zone].towers.filter(t => t.fort).length === 2, z[zone].towers.map(t => t.code).join(' '));
+  ok('la respuesta usa los nombres nuevos', /`[ABC]main/.test(JSON.stringify(edits.at(-1))) && /`[ABC]F1/.test(JSON.stringify(edits.at(-1))));
+  // migración: sin las marcas, migrate-forts las vuelve a encontrar en la imagen
+  const { detectForts } = await import('../ocr/migrate-forts.mjs');
+  const plain = z[zone].towers.map(({ fort, code, label, ...t }) => t);
+  const mig = await detectForts(files['https://cdn.test/map.png'], plain);
+  ok('migrate-forts encuentra las mismas fortalezas', !mig.error && mig.towers.filter(t => t.fort).map(t => t.id).sort().join() === z[zone].towers.filter(t => t.fort).map(t => t.id).sort().join(), mig.error);
   if (process.env.DUEL) {
     files['https://cdn.test/duel2.png'] = fs.readFileSync(process.env.DUEL);
     await cmd('send-wardata', { image: 'd' }, { attachments: { d: { url: 'https://cdn.test/duel2.png', filename: 'duel2.png', content_type: 'image/png' } } });

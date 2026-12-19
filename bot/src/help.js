@@ -25,15 +25,15 @@ const INSTALL = {
 const USAGE = {
   es: ['⚔️ Uso en cada GW', [
     '`/create-war` crear la GW y el link público · `/upload-zones` subir mapas · `/zones` resumen y link',
-    '`/send-wardata` captura de un duelo · `/tower z1-5` info de una torre',
+    '`/send-wardata` captura de un duelo · `/tower A3` info de una torre',
     '`/call` · `/uncall` · `/calls` · `/free` reservar torres y ver cuáles quedan libres',
-    'Torres: `z1-1` es el bastión, luego por filas de arriba abajo y de izquierda a derecha.',
+    'Zonas **A** = Left, **B** = Mid, **C** = Right. Torres: `Amain` bastión · `AF1` fortaleza de la derecha, `AF2` la otra · `A1`…`A7` por filas de arriba abajo y de izquierda a derecha. (`z1-5` aún funciona.)',
     '**Ayuda de un comando:** `/help command:/call`']],
   en: ['⚔️ Every GW', [
     '`/create-war` create the war and public link · `/upload-zones` upload maps · `/zones` summary and link',
-    '`/send-wardata` duel screenshot · `/tower z1-5` one tower',
+    '`/send-wardata` duel screenshot · `/tower A3` one tower',
     '`/call` · `/uncall` · `/calls` · `/free` reserve towers and see which are still free',
-    'Towers: `z1-1` is the stronghold, then by rows from top to bottom, left to right.',
+    'Zones **A** = Left, **B** = Mid, **C** = Right. Towers: `Amain` stronghold · `AF1` right-most fortress, `AF2` the other · `A1`…`A7` by rows, top to bottom, left to right. (`z1-5` still works.)',
     '**Help of one command:** `/help command:/call`']],
 };
 
@@ -43,29 +43,29 @@ export const CMD = {
     es: ['`/create-war enemy:<clan> [number:<n>]`', 'Crea una GW nueva contra ese clan y un **link público** (solo lectura, sin login) que dura **24 h 30 min**. Si no pones `number` usa el último + 1. Por defecto solo admins (*Gestionar servidor*).', ['`/create-war enemy:Rivales`', '`/create-war enemy:Rivales number:15`']],
     en: ['`/create-war enemy:<guild> [number:<n>]`', 'Creates a new war against that guild and a **public link** (read-only, no login) valid for **24h30m**. Without `number` it uses last + 1. Admins only by default (*Manage Server*).', ['`/create-war enemy:Rivals`', '`/create-war enemy:Rivals number:15`']] },
   'upload-zones': {
-    es: ['`/upload-zones image1:<mapa> [image2] [image3] [war]`', 'Sube de 1 a 3 capturas del **mapa de las zonas** (pantalla completa, que se vea la barra de 3 partes abajo a la derecha: así se sabe la zona). El OCR lee los defensores en ~1 minuto y responde con la lista `z1-1`, `z1-2`… Las torres con ❔ conviene revisarlas en el sitio. Volver a subir una zona reemplaza el mapa y **conserva** la info de sus torres.', ['`/upload-zones image1:z1.png image2:z2.png image3:z3.png`']],
-    en: ['`/upload-zones image1:<map> [image2] [image3] [war]`', 'Upload 1 to 3 **zone map** screenshots (full screen, with the 3-part bar at the bottom right visible: that is how the zone is detected). OCR reads the defenders in ~1 minute and replies with the list `z1-1`, `z1-2`… Check towers marked ❔ on the website. Uploading a zone again replaces the map and **keeps** its towers\' info.', ['`/upload-zones image1:z1.png image2:z2.png image3:z3.png`']] },
+    es: ['`/upload-zones image1:<mapa> [image2] [image3] [war]`', 'Sube de 1 a 3 capturas del **mapa de las zonas** (pantalla completa, que se vea la barra de 3 partes abajo a la derecha: así se sabe la zona). El OCR lee los defensores en ~1 minuto y responde con la lista `Amain`, `AF1`, `A1`… Las torres con ❔ conviene revisarlas en el sitio. Volver a subir una zona reemplaza el mapa y **conserva** la info de sus torres.', ['`/upload-zones image1:left.png image2:mid.png image3:right.png`']],
+    en: ['`/upload-zones image1:<map> [image2] [image3] [war]`', 'Upload 1 to 3 **zone map** screenshots (full screen, with the 3-part bar at the bottom right visible: that is how the zone is detected). OCR reads the defenders in ~1 minute and replies with the list `Amain`, `AF1`, `A1`… Check towers marked ❔ on the website. Uploading a zone again replaces the map and **keeps** its towers\' info.', ['`/upload-zones image1:left.png image2:mid.png image3:right.png`']] },
   zones: {
     es: ['`/zones [war]`', 'Resumen de la GW por zona: torres, cuántas tienen info y cuántas están calleadas, más el **link público**. Si el link venció crea uno nuevo por 24 h 30 min.', ['`/zones`', '`/zones war:14`']],
     en: ['`/zones [war]`', 'War summary per zone: towers, how many have info and how many are called, plus the **public link**. If the link expired it creates a new one for 24h30m.', ['`/zones`', '`/zones war:14`']] },
   'send-wardata': {
-    es: ['`/send-wardata image:<duelo> [tower:z1-5] [notes] [war]`', 'Guarda la captura de un **duelo** (pantalla VS: el defensor rival a la izquierda). Sin `tower`, el OCR lee el nombre del defensor y la asigna a su torre (~1 min); ⚠️ *probable* = revisa que sea esa. Con `tower` se guarda **al instante**. `notes` para héroes, velocidad, artefactos…', ['`/send-wardata image:duelo.png`', '`/send-wardata image:duelo.png tower:z2-4 notes:speed 280, Arby`']],
-    en: ['`/send-wardata image:<duel> [tower:z1-5] [notes] [war]`', 'Saves a **duel** screenshot (VS screen: enemy defender on the left). Without `tower`, OCR reads the defender\'s name and matches the tower (~1 min); ⚠️ *probable* = double-check it. With `tower` it is saved **instantly**. `notes` for heroes, speed, artifacts…', ['`/send-wardata image:duel.png`', '`/send-wardata image:duel.png tower:z2-4 notes:speed 280, Arby`']] },
+    es: ['`/send-wardata image:<duelo> [tower:A3] [notes] [war]`', 'Guarda la captura de un **duelo** (pantalla VS: el defensor rival a la izquierda). Sin `tower`, el OCR lee el nombre del defensor y la asigna a su torre (~1 min); ⚠️ *probable* = revisa que sea esa. Con `tower` se guarda **al instante**. `notes` para héroes, velocidad, artefactos…', ['`/send-wardata image:duelo.png`', '`/send-wardata image:duelo.png tower:B4 notes:speed 280, Arby`']],
+    en: ['`/send-wardata image:<duel> [tower:A3] [notes] [war]`', 'Saves a **duel** screenshot (VS screen: enemy defender on the left). Without `tower`, OCR reads the defender\'s name and matches the tower (~1 min); ⚠️ *probable* = double-check it. With `tower` it is saved **instantly**. `notes` for heroes, speed, artifacts…', ['`/send-wardata image:duel.png`', '`/send-wardata image:duel.png tower:B4 notes:speed 280, Arby`']] },
   tower: {
-    es: ['`/tower <código> [war]`', 'Info de una torre: defensor, quién la tiene calleada, notas y las 4 capturas más nuevas. Código = zona + número: `z1-1` es el bastión, luego por filas de arriba abajo (el sitio muestra los mismos números).', ['`/tower z1-5`', '`/tower 3-10`']],
-    en: ['`/tower <code> [war]`', 'One tower\'s info: defender, who called it, notes and the 4 newest screenshots. Code = zone + number: `z1-1` is the stronghold, then by rows from top to bottom (the website shows the same numbers).', ['`/tower z1-5`', '`/tower 3-10`']] },
+    es: ['`/tower <código> [war]`', 'Info de una torre: defensor, quién la tiene calleada, notas y las 4 capturas más nuevas. Código = zona (A Left, B Mid, C Right) + torre: `main` bastión, `F1` fortaleza de la derecha, `F2` la otra, `1`…`7` por filas de arriba abajo y de izquierda a derecha. El sitio muestra los mismos nombres. El formato viejo `z1-5` también sirve.', ['`/tower A3`', '`/tower BF1`', '`/tower Cmain`']],
+    en: ['`/tower <code> [war]`', 'One tower\'s info: defender, who called it, notes and the 4 newest screenshots. Code = zone (A Left, B Mid, C Right) + tower: `main` stronghold, `F1` right-most fortress, `F2` the other, `1`…`7` by rows, top to bottom, left to right. The website shows the same names. The old `z1-5` format still works.', ['`/tower A3`', '`/tower BF1`', '`/tower Cmain`']] },
   call: {
-    es: ['`/call <torre> [note]`', 'Reserva una torre para atacarla tú. Si otro ya la calleó, avisa **quién y desde cuándo** y no la reserva: así nadie gasta fichas en una torre que ya tiene dueño o está muerta.', ['`/call z1-5`', '`/call z2-3 note:voy en 5 min`']],
-    en: ['`/call <tower> [note]`', 'Reserves a tower for you. If someone already called it, it says **who and since when** and does not reserve it, so nobody wastes attacks on a taken or dead tower.', ['`/call z1-5`', '`/call z2-3 note:going in 5 min`']] },
+    es: ['`/call <torre> [note]`', 'Reserva una torre para atacarla tú. Si otro ya la calleó, avisa **quién y desde cuándo** y no la reserva: así nadie gasta fichas en una torre que ya tiene dueño o está muerta.', ['`/call A3`', '`/call BF2 note:voy en 5 min`']],
+    en: ['`/call <tower> [note]`', 'Reserves a tower for you. If someone already called it, it says **who and since when** and does not reserve it, so nobody wastes attacks on a taken or dead tower.', ['`/call A3`', '`/call BF2 note:going in 5 min`']] },
   uncall: {
-    es: ['`/uncall <torre>`', 'Libera una torre que calleaste. Solo quien la calleó o un admin (*Gestionar servidor*).', ['`/uncall z1-5`']],
-    en: ['`/uncall <tower>`', 'Releases a tower you called. Only whoever called it or an admin (*Manage Server*).', ['`/uncall z1-5`']] },
+    es: ['`/uncall <torre>`', 'Libera una torre que calleaste. Solo quien la calleó o un admin (*Gestionar servidor*).', ['`/uncall A3`']],
+    en: ['`/uncall <tower>`', 'Releases a tower you called. Only whoever called it or an admin (*Manage Server*).', ['`/uncall A3`']] },
   calls: {
     es: ['`/calls`', 'Lista las torres calleadas de la GW actual: quién y hace cuánto.', ['`/calls`']],
     en: ['`/calls`', 'Lists the called towers of the current war: who and how long ago.', ['`/calls`']] },
   free: {
-    es: ['`/free [zone]`', 'Torres **sin callear**, separadas por zona. ✅ = ya tiene info (capturas). Con `zone` muestra solo esa zona.', ['`/free`', '`/free zone:Zone 2`']],
-    en: ['`/free [zone]`', 'Towers **not called yet**, grouped by zone. ✅ = already has info (screenshots). With `zone` only that zone.', ['`/free`', '`/free zone:Zone 2`']] },
+    es: ['`/free [zone]`', 'Torres **sin callear**, separadas por zona. ✅ = ya tiene info (capturas). Con `zone` muestra solo esa zona.', ['`/free`', '`/free zone:Mid (B)`']],
+    en: ['`/free [zone]`', 'Towers **not called yet**, grouped by zone. ✅ = already has info (screenshots). With `zone` only that zone.', ['`/free`', '`/free zone:Mid (B)`']] },
   setup: {
     es: ['`/setup clan:<código> storage:<canal privado>`', 'Para **otro servidor**: lo vincula a su clan y elige el canal privado donde se guardan sus capturas. Queda pendiente hasta que el dueño del bot lo aprueba. Volver a correrlo con el mismo clan solo cambia el canal. Requiere *Gestionar servidor*. Ver `/help` para el paso a paso.', ['`/setup clan:AbC123xyz storage:#gw-storage`']],
     en: ['`/setup clan:<code> storage:<private channel>`', 'For **another server**: links it to its clan and picks the private channel for its screenshots. Pending until the bot owner approves it. Running it again with the same clan only changes the channel. Needs *Manage Server*. See `/help` for the step-by-step.', ['`/setup clan:AbC123xyz storage:#gw-storage`']] },

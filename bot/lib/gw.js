@@ -5,13 +5,13 @@
 //   clans/{c}/gwars/{g}/reports/{rid} {zone, towerId, name, read[], notes, createdBy, nick, createdAt}
 //   clans/{c}/gwars/{g}/reportImages/{rid} {image, createdBy}
 // y lo nuevo del bot:
-//   clans/{c}/gwars/{g}/calls/{zona}-{towerId} {zone, towerId, n, name, userId, user, at}   (/call; solo el bot)
+//   clans/{c}/gwars/{g}/calls/{zona}-{towerId} {zone, towerId, code, name, userId, user, at}   (/call; solo el bot)
 //   botJobs/{id}  trabajo de OCR pendiente para GitHub Actions (se borra al terminar; solo el bot)
 // Las capturas que sube el bot NO van en Firestore: van a un canal privado de Discord y en `image` queda
 // la URL del Worker {BOT_URL}/img/{canal}/{mensaje}, que redirige a la URL vigente del adjunto. El sitio la
 // muestra como cualquier imagen, sin cambios.
 import { AUTO_ID } from './firestore.js';
-import { orderTowers, towerCode } from '../../js/towers.js';
+import { orderTowers, findTower } from '../../js/towers.js';
 
 export const SHARE_MS = (24 * 60 + 30) * 60 * 1000; // link público del bot: 24 h 30 min
 export const ZONES = ['1', '2', '3'];
@@ -65,7 +65,7 @@ export class GW {
   /** {1:{image, towers:[…con n]}, …} (sin bajar las imágenes si images=false). */
   async zones(gid, { images = false } = {}) {
     const list = await this.fs.list(this.p(gid, 'zones'), images ? null : ['towers']);
-    return Object.fromEntries(list.filter(z => ZONES.includes(z.id)).map(z => [z.id, { image: z.image, towers: orderTowers(z.towers || []) }]));
+    return Object.fromEntries(list.filter(z => ZONES.includes(z.id)).map(z => [z.id, { image: z.image, towers: orderTowers(z.towers || [], z.id) }]));
   }
   async zone(gid, z) { return this.fs.get(this.p(gid, 'zones', z)); }
   saveZone(gid, z, { image, towers, by }) {
@@ -82,13 +82,13 @@ export class GW {
     return rid;
   }
 
-  /** Busca la torre "z1-10" en las zonas. Devuelve {zone, tower, code} o null. */
-  static findTower(zones, zone, n) {
-    const tw = zones[zone]?.towers.find(t => t.n === n);
-    return tw ? { zone, tower: tw, code: towerCode(zone, n) } : null;
+  /** Busca la torre de un código interpretado ({zone, label} o {zone, legacy}). Devuelve {zone, tower, code} o null. */
+  static findTower(zones, parsed) {
+    const tw = zones[parsed.zone] ? findTower(zones[parsed.zone].towers, parsed) : null;
+    return tw ? { zone: parsed.zone, tower: tw, code: tw.code } : null;
   }
-  /** Número (n) de una torre por id. */
-  static towerN(zones, zone, towerId) { return zones[zone]?.towers.find(t => t.id === towerId)?.n || null; }
+  /** Código actual ("A3") de una torre por id. */
+  static towerCodeOf(zones, zone, towerId) { return zones[zone]?.towers.find(t => t.id === towerId)?.code || null; }
 
   // ---------- calls (reservar una torre) ----------
   callId(zone, towerId) { return `${zone}-${towerId}`; }
@@ -96,7 +96,7 @@ export class GW {
   async getCall(gid, zone, towerId) { return this.fs.get(this.p(gid, 'calls', this.callId(zone, towerId))); }
   /** true si quedó reservada para este usuario; si no, devuelve el call que ya existía. */
   async call(gid, zone, tower, user) {
-    const ok = await this.fs.create(this.p(gid, 'calls', this.callId(zone, tower.id)), { zone, towerId: tower.id, n: tower.n, name: tower.name || '', userId: user.id, user: user.name, at: new Date() });
+    const ok = await this.fs.create(this.p(gid, 'calls', this.callId(zone, tower.id)), { zone, towerId: tower.id, code: tower.code, name: tower.name || '', userId: user.id, user: user.name, at: new Date() });
     return ok ? true : await this.getCall(gid, zone, tower.id);
   }
   uncall(gid, zone, towerId) { return this.fs.delete(this.p(gid, 'calls', this.callId(zone, towerId))); }
