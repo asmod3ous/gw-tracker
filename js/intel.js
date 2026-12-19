@@ -2,7 +2,8 @@
 // y las pantallas de duelo; cada duelo se asocia a la torre del rival que corresponde y después se consulta
 // qué torres ya tienen info.
 import { t, getLang, loadingHtml } from './i18n.js';
-import { matchTower } from './intel-core.js';
+import { matchTower, keepTowerIds } from './intel-core.js';
+import { orderTowers } from './towers.js';
 import { similarity, minScore } from './match.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -15,40 +16,7 @@ const fmtDate = ms => ms ? new Date(ms).toISOString().slice(0, 10) : '';
 /** Estado de la pestaña (vive mientras la app esté abierta). */
 const S = { clanId: null, gwars: [], gid: null, zones: {}, reports: [], pending: null, edit: null, open: null , images: {} };
 
-/**
- * Reutiliza los ids de las torres anteriores (para no perder los duelos ya asociados): primero por nombre (o por
- * alguna de sus lecturas alternativas) y, si no, por posición en el mapa, porque las torres no se mueven. Así se
- * puede volver a subir un mapa leído con nombres malos y los duelos siguen en su torre.
- */
-export function keepTowerIds(newTowers, oldTowers = []) {
-  const used = new Set();
-  const byName = newTowers.map(tw => {
-    let best = null, score = 0;
-    for (const o of oldTowers) {
-      if (used.has(o.id) || !tw.name) continue;
-      for (const on of [o.name, ...(o.alts || [])]) for (const nn of [tw.name, ...(tw.alts || [])]) {
-        if (!on || !nn) continue;
-        const s = similarity(nn, on);
-        if (s >= minScore(on) && s > score) { best = o; score = s; }
-      }
-    }
-    if (best) used.add(best.id);
-    return best;
-  });
-  return newTowers.map((tw, i) => {
-    let best = byName[i];
-    if (!best && tw.x != null) {
-      let d = 0.03; // ~3% del ancho/alto de la captura
-      for (const o of oldTowers) {
-        if (used.has(o.id) || o.x == null || !!o.stronghold !== !!tw.stronghold) continue;
-        const dd = Math.hypot(o.x - tw.x, o.y - tw.y);
-        if (dd < d) { d = dd; best = o; }
-      }
-      if (best) used.add(best.id);
-    }
-    return { id: best?.id || tw.id || rid(), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) };
-  });
-}
+export { keepTowerIds };
 
 export async function renderIntel(ctx) {
   const { main, store, clan, canEdit, isOwner, uid } = ctx;
@@ -347,15 +315,16 @@ function zoneHtml(ctx, z) {
   const zd = S.zones[z];
   const orphan = S.reports.filter(r => r.zone === z && !(zd?.towers || []).some(tw => tw.id === r.towerId));
   if (!zd) return `<div class="card"><h3>${esc(zoneLabel(z))}</h3><p class="muted">${t('Sin mapa todavía.')}</p>${orphanHtml(ctx, orphan)}</div>`;
-  const towers = [...zd.towers].map((tw, j) => ({ ...tw, j })).sort((a, b) => (b.stronghold ? 1 : 0) - (a.stronghold ? 1 : 0) || a.y - b.y || a.x - b.x);
+  // mismo número que usa el bot de Discord (/tower z1-10)
+  const towers = orderTowers(zd.towers);
   return `<div class="card"><div class="row"><h3 style="margin:0">${esc(zoneLabel(z))}</h3>
       <span class="muted">${t('{a}/{b} con info', { a: zd.towers.filter(tw => reportsOf(z, tw.id).length).length, b: zd.towers.length })}</span>
       ${ctx.canEdit() ? `<button data-edit-zone="${z}">${t('Editar torres')}</button>` : ''}</div>
     <div class="mapwrap view"><img src="${zd.image}" alt="">
-      ${zd.towers.map(tw => { const n = reportsOf(z, tw.id).length; return `<span class="mk ${n ? 'has' : 'none'} ${tw.stronghold ? 'sh' : ''}" data-open="${z}|${esc(tw.id)}" title="${esc(tw.name)}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${n || ''}</span>`; }).join('')}</div>
+      ${towers.map(tw => { const n = reportsOf(z, tw.id).length; return `<span class="mk ${n ? 'has' : 'none'} ${tw.stronghold ? 'sh' : ''}" data-open="${z}|${esc(tw.id)}" title="${esc(`z${z}-${tw.n} ${tw.name}`)}${n ? ` (${esc(t('{n} captura(s)', { n }))})` : ''}" style="left:${tw.x * 100}%;top:${tw.y * 100}%">${tw.n}</span>`; }).join('')}</div>
     <table class="tw-list"><tbody>${towers.map(tw => {
       const reps = reportsOf(z, tw.id), key = z + '|' + tw.id, open = S.open === key;
-      return `<tr class="${reps.length ? '' : 'muted'}" data-open="${key}" style="cursor:pointer"><td class="l">${reps.length ? '✅' : '⬜'} ${esc(tw.name || '?')}${tw.stronghold ? ` <span class="badge">${t('bastión')}</span>` : ''}</td><td>${reps.length ? t('{n} captura(s)', { n: reps.length }) : t('sin info')}</td></tr>
+      return `<tr class="${reps.length ? '' : 'muted'}" data-open="${key}" style="cursor:pointer"><td class="l">${reps.length ? '✅' : '⬜'} <span class="muted small">z${z}-${tw.n}</span> ${esc(tw.name || '?')}${tw.stronghold ? ` <span class="badge">${t('bastión')}</span>` : ''}</td><td>${reps.length ? t('{n} captura(s)', { n: reps.length }) : t('sin info')}</td></tr>
         ${open ? `<tr><td colspan="2" class="l">${reportsHtml(ctx, reps)}</td></tr>` : ''}`;
     }).join('')}</tbody></table>${orphanHtml(ctx, orphan)}</div>`;
 }

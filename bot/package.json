@@ -1,0 +1,11 @@
+{
+  "name": "gw-tracker-bot",
+  "private": true,
+  "type": "module",
+  "description": "Bot de Discord de GW Tracker (Cloudflare Worker). El OCR está en ocr/ y corre en GitHub Actions.",
+  "scripts": {
+    "deploy": "npx wrangler@4 deploy",
+    "register": "node register.mjs",
+    "test": "node test/e2e.test.mjs"
+  }
+}
