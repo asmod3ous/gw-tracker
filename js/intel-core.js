@@ -334,8 +334,28 @@ async function readWord(env, box, { outline = true, th = box.th } = {}) {
 }
 
 /**
+ * Ícono dentro del anillo: ¿es de una fortaleza? Dentro del anillo hay un ícono blanco: una casita (torre normal, casi cuadrado)
+ * o una torre alta (fortaleza, el doble de alta que ancha). Se mide la caja de los píxeles claros y poco saturados
+ * del centro del anillo. Con capturas reales: fortalezas 1.9–2.0, torres 1.0–1.1.
+ */
+export function ringGlyph(px, W, H, C, r) {
+  const R = r.d * 0.33; let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1, n = 0;
+  for (let y = Math.max(0, Math.round(r.y - R)); y <= Math.min(H - 1, r.y + R); y++)
+    for (let x = Math.max(0, Math.round(r.x - R)); x <= Math.min(W - 1, r.x + R); x++) {
+      if ((x - r.x) ** 2 + (y - r.y) ** 2 > R * R) continue;
+      const i = (y * W + x) * C, a = px[i], b = px[i + 1], c = px[i + 2], mx = Math.max(a, b, c);
+      if (mx > 150 && mx - Math.min(a, b, c) < 40) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+  if (n < 20) return { fort: false, ok: false };
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, wd = w / r.d;
+  // ok = el centro parece un ícono de torre/fortaleza (y no, p. ej., el marco rojo del retrato de un jugador)
+  return { fort: h / w >= 1.5 && wd < 0.5, ok: wd >= 0.25 && wd <= 0.5 };
+}
+export const isFortRing = (px, W, H, C, r) => ringGlyph(px, W, H, C, r).fort;
+
+/**
  * Lee una captura del mapa de una zona: torres (anillo verde) y el nombre de cada defensor.
- * Devuelve {towers:[{x, y, name, conf, stronghold?}], zone:'1'|'2'|'3'|null} con x/y relativos (0..1) al tamaño de la captura.
+ * Devuelve {towers:[{x, y, name, conf, stronghold?, fort?}], zone:'1'|'2'|'3'|null} con x/y relativos (0..1) al tamaño de la captura.
  */
 export async function readMapCore(env, onStatus = () => {}) {
   const full = await env.pixels(0, 0, env.width, env.height, 1);
@@ -344,7 +364,10 @@ export async function readMapCore(env, onStatus = () => {}) {
   const d = rings.length ? rings.map(r => r.d).sort((a, b) => a - b)[rings.length >> 1] : env.width * 0.025;
   const sh = { x: STRONGHOLD.x * env.width, y: STRONGHOLD.y * env.height, d, stronghold: true };
   // fuera: íconos más chicos que una torre (la X roja de "sin ataques") y marcos rojos del retrato del bastión
-  const kept = rings.filter(r => r.d >= d * 0.8 && Math.hypot(r.x - sh.x, r.y - sh.y) >= d * 1.5);
+  let kept = rings.filter(r => r.d >= d * 0.8 && Math.hypot(r.x - sh.x, r.y - sh.y) >= d * 1.5)
+    .map(r => ({ ...r, ...ringGlyph(full.data, full.width, full.height, full.channels, r) }));
+  // una zona tiene 9 estructuras además del bastión (2 fortalezas + 7 torres): si sobran, fuera las que no tienen ícono de torre
+  if (kept.length > 9) { let extra = kept.length - 9; kept = kept.filter(r => r.ok || extra-- <= 0); }
   rings.length = 0; rings.push(sh, ...kept);
   const towers = [];
   for (let i = 0; i < rings.length; i++) {
@@ -353,7 +376,7 @@ export async function readMapCore(env, onStatus = () => {}) {
     const b = nameBoxForRing(r);
     const w = await readWord(env, b);
     // el marcador va sobre el retrato (a la izquierda del anillo)
-    towers.push({ x: +((r.x - 0.6 * r.d) / env.width).toFixed(4), y: +(r.y / env.height).toFixed(4), name: w.text, conf: w.confidence, alts: w.alts, ...(r.stronghold ? { stronghold: true } : {}) });
+    towers.push({ x: +((r.x - 0.6 * r.d) / env.width).toFixed(4), y: +(r.y / env.height).toFixed(4), name: w.text, conf: w.confidence, alts: w.alts, ...(r.stronghold ? { stronghold: true } : {}), ...(r.fort ? { fort: true } : {}) });
   }
   return { towers, zone };
 }
@@ -421,7 +444,7 @@ export function keepTowerIds(newTowers, oldTowers = []) {
       }
       if (best) used.add(best.id);
     }
-    return { id: best?.id || tw.id || Math.random().toString(36).slice(2, 9), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}) };
+    return { id: best?.id || tw.id || Math.random().toString(36).slice(2, 9), name: tw.name || '', x: tw.x, y: tw.y, ...(tw.alts?.length ? { alts: tw.alts.slice(0, 4) } : {}), ...(tw.stronghold ? { stronghold: true } : {}), ...(tw.fort ? { fort: true } : {}) };
   });
 }
 

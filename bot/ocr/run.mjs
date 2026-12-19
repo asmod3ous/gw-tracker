@@ -7,7 +7,7 @@ import Tesseract from 'tesseract.js'; import sharp from 'sharp'; import * as ort
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { readMapCore, readDuelCore, detectZone, findTowerRings, matchTower, keepTowerIds } from '../../js/intel-core.js';
 import { parseDict, makeRecognizer } from '../../js/paddle-rec.js';
-import { orderTowers, towerCode } from '../../js/towers.js';
+import { orderTowers, zoneTitle } from '../../js/towers.js';
 import { Firestore } from '../lib/firestore.js';
 import { GW, shareUrl, imgUrl } from '../lib/gw.js';
 import { editOriginal, storeFile } from '../lib/discord.js';
@@ -37,7 +37,7 @@ async function getEngine() {
 const png = im => sharp(Buffer.from(im.data.buffer, im.data.byteOffset, im.data.length), { raw: { width: im.width, height: im.height, channels: im.channels || 4 } }).png().toBuffer();
 
 /** OCR de una captura (Buffer): {kind:'map', zone, towers} | {kind:'duel', defender, defenderAlts, attacker} | {kind:'unknown'} */
-export async function readImage(buf) {
+export async function readImage(buf, { forceMap = false } = {}) {
   const { rec, intelW, alt } = await getEngine();
   const meta = await sharp(buf).metadata(), raw = await sharp(buf).removeAlpha().raw().toBuffer();
   const base = () => sharp(raw, { raw: { width: meta.width, height: meta.height, channels: 3 } });
@@ -48,7 +48,7 @@ export async function readImage(buf) {
     recognizeLang: async (im, lang) => { const d = (await alt[lang].recognize(await png(im))).data; return { text: d.text, confidence: d.confidence }; },
     recognizeRec: im => rec(im) };
   const zone = detectZone(raw, meta.width, meta.height, 3);
-  if (zone && findTowerRings(raw, meta.width, meta.height, 3).length >= 3) return { kind: 'map', ...(await readMapCore(env)), width: meta.width, height: meta.height };
+  if ((zone || forceMap) && findTowerRings(raw, meta.width, meta.height, 3).length >= 3) return { kind: 'map', ...(await readMapCore(env)), width: meta.width, height: meta.height };
   const d = await readDuelCore(env);
   if (d.ranks || d.defender) return { kind: 'duel', ...d };
   return { kind: 'unknown' };
@@ -81,24 +81,24 @@ export async function runJob(jobId) {
         if (r.kind !== 'map' || !r.zone) { embeds.push({ color: 0xed4245, description: `Image ${i + 1}: this doesn't look like a zone map (I can't see the 3-part zone bar at the bottom right).` }); continue; }
         const old = await gw.zone(job.gid, r.zone);
         const towers = keepTowerIds(r.towers, old?.towers || []);
-        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · zone ${r.zone} · ${job.user.name}`);
+        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · ${zoneTitle(r.zone)} · ${job.user.name}`);
         await gw.saveZone(job.gid, r.zone, { image: imgUrl(job.botUrl || E.BOT_URL, ref), towers, by });
-        const ordered = orderTowers(towers);
+        const ordered = orderTowers(towers, r.zone);
         const doubt = new Set(r.towers.filter(t => !t.name || (t.conf != null && t.conf < 70)).map(t => t.name));
-        const list = ordered.map(t => `\`${towerCode(r.zone, t.n).padEnd(5)}\` ${md(t.name || '?')}${t.stronghold ? ' ★' : ''}${doubt.has(t.name) ? ' ❔' : ''}`).join('\n');
-        embeds.push({ color: 0x3ba55d, title: `Zone ${r.zone}: ${towers.length} towers${old ? ' (map replaced, info kept)' : ''}`, description: clipS(list, 4000), thumbnail: { url: ref.url } });
+        const list = ordered.map(t => `\`${t.code.padEnd(5)}\` ${md(t.name || '?')}${doubt.has(t.name) ? ' ❔' : ''}`).join('\n');
+        embeds.push({ color: 0x3ba55d, title: `${zoneTitle(r.zone)}: ${towers.length} towers${old ? ' (map replaced, info kept)' : ''}`, description: clipS(list, 4000), thumbnail: { url: ref.url } });
       } else {
         if (r.kind !== 'duel') { embeds.push({ color: 0xed4245, description: 'This doesn\'t look like a duel (VS) screenshot.' }); continue; }
         const zones = await gw.zones(job.gid);
         const zl = Object.entries(zones).map(([zone, z]) => ({ zone, towers: z.towers }));
         const m = zl.length ? matchTower([r.defender, ...(r.defenderAlts || [])], zl) : null;
         const tower = m ? zones[m.zone].towers.find(t => t.id === m.towerId) : null;
-        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · ${tower ? towerCode(m.zone, tower.n) + ' ' + tower.name : 'unassigned'} · ${job.user.name}`);
+        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · ${tower ? tower.code + ' ' + tower.name : 'unassigned'} · ${job.user.name}`);
         await gw.addReport(job.gid, { zone: m?.zone || '', towerId: m?.towerId || '', name: tower?.name || '', read: [r.defender || '', r.attacker || ''], notes: job.notes || '', by, nick: job.user.name }, imgUrl(job.botUrl || E.BOT_URL, ref));
         if (tower) embeds.push({ color: m.weak ? 0xf0b232 : 0x3ba55d, thumbnail: { url: ref.url },
-          description: `✅ Saved to **${towerCode(m.zone, tower.n)}** ${md(tower.name)}${tower.stronghold ? ' ★' : ''}${m.weak ? `\n⚠️ Probable match (read "${md(r.defender)}"). If it's wrong, move it on the website.` : ''}${job.notes ? `\n> ${md(job.notes)}` : ''}` });
+          description: `✅ Saved to **${tower.code}** ${md(tower.name)}${m.weak ? `\n⚠️ Probable match (read "${md(r.defender)}"). If it's wrong, move it on the website.` : ''}${job.notes ? `\n> ${md(job.notes)}` : ''}` });
         else embeds.push({ color: 0xf0b232, thumbnail: { url: ref.url },
-          description: `⚠️ Saved, but I couldn't match the defender "${md(r.defender || '?')}" to a tower${zl.length ? '' : ' (no zone maps yet)'}.\nAssign it on the website, or send it again with \`tower:\` (e.g. \`z1-10\`).` });
+          description: `⚠️ Saved, but I couldn't match the defender "${md(r.defender || '?')}" to a tower${zl.length ? '' : ' (no zone maps yet)'}.\nAssign it on the website, or send it again with \`tower:\` (e.g. \`A3\`).` });
       }
     }
     const link = war.share?.code && new Date(war.share.expiresAt) > new Date() ? `🔗 ${shareUrl(site, war.share.code)}` : '';
@@ -115,9 +115,9 @@ const args = process.argv[1] === fileURLToPath(import.meta.url) ? process.argv.s
 if (!args) { /* importado (pruebas) */ }
 else if (args[0] === '--local') {
   for (const f of args.slice(1)) {
-    const r = await readImage(fs.readFileSync(f));
+    const r = await readImage(fs.readFileSync(f), { forceMap: !!process.env.FORCE_MAP });
     console.log('##', f, r.kind, r.kind === 'map' ? `zona ${r.zone}` : '');
-    if (r.kind === 'map') for (const t of orderTowers(r.towers)) console.log(`  ${towerCode(r.zone, t.n)}\t${t.name}\t(${t.conf})${t.stronghold ? ' ★' : ''}`);
+    if (r.kind === 'map') for (const t of orderTowers(r.towers, r.zone || '1')) console.log(`  ${t.code}\t${t.name}\t(${t.conf})  x=${t.x} y=${t.y}`);
     if (r.kind === 'duel') console.log('  defensor:', r.defender, '| atacante:', r.attacker, '| alts:', (r.defenderAlts || []).join(' / '));
   }
 } else if (args[0]) await runJob(args[0]);

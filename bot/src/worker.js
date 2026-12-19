@@ -10,14 +10,14 @@
 import { verifyDiscord, api, editOriginal, storeFile, freshUrl, options, displayName, userId, hasPerm, PERM, EPHEMERAL } from '../lib/discord.js';
 import { Firestore } from '../lib/firestore.js';
 import { GW, ZONES, shareUrl, imgUrl, parseImgUrl } from '../lib/gw.js';
-import { parseTowerCode, towerCode } from '../../js/towers.js';
+import { parseTowerCode, zoneTitle, ZONE_LETTER } from '../../js/towers.js';
 import { helpEmbeds } from './help.js';
 
 const COLOR = 0x4f8cff, OK = 0x3ba55d, WARN = 0xf0b232, ERR = 0xed4245;
 const ts = (d, f = 'R') => `<t:${Math.floor(new Date(d).getTime() / 1000)}:${f}>`;
 const clip = (s, n) => (s = String(s ?? '')).length > n ? s.slice(0, n - 1) + '…' : s;
 const md = s => String(s ?? '').replace(/([\\*_~`|>])/g, '\\$1');
-const twLabel = (z, tw) => `**${towerCode(z, tw.n)}** ${md(tw.name || '?')}${tw.stronghold ? ' ★' : ''}`;
+const twLabel = (z, tw) => `**${tw.code}** ${md(tw.name || '?')}`;
 
 export class UserError extends Error {}
 
@@ -79,11 +79,11 @@ async function currentWar(gw, number) {
 }
 async function towerFromCode(gw, war, code) {
   const p = parseTowerCode(code);
-  if (!p) throw new UserError(`\`${clip(code, 20)}\` is not a tower code. Use something like \`z1-10\` (zone 1, tower 10).`);
+  if (!p) throw new UserError(`\`${clip(code, 20)}\` is not a tower code. Use \`A3\` (zone A = Left, tower 3), \`BF1\` (Mid, fortress 1) or \`Cmain\` (Right, stronghold).`);
   const zones = await gw.zones(war.id);
-  if (!zones[p.zone]) throw new UserError(`Zone ${p.zone} has no map yet. Upload it with \`/upload-zones\`.`);
-  const f = GW.findTower(zones, p.zone, p.n);
-  if (!f) throw new UserError(`Zone ${p.zone} has ${zones[p.zone].towers.length} towers (z${p.zone}-1 … z${p.zone}-${zones[p.zone].towers.length}).`);
+  if (!zones[p.zone]) throw new UserError(`${zoneTitle(p.zone)} has no map yet. Upload it with \`/upload-zones\`.`);
+  const f = GW.findTower(zones, p);
+  if (!f) throw new UserError(`${zoneTitle(p.zone)} has: ${zones[p.zone].towers.map(t => '`' + t.code + '`').join(' ')}`);
   return { ...f, zones };
 }
 const warTitle = w => `GW #${w.number} vs ${md(w.enemy)}`;
@@ -115,13 +115,13 @@ export async function handle(it, env, ctx, origin) {
       const [zones, reports, calls, share] = await Promise.all([gw.zones(w.id), gw.reports(w.id), gw.calls(w.id), gw.ensureShare(w, by)]);
       const fields = ZONES.map(z => {
         const zd = zones[z];
-        if (!zd) return { name: `Zone ${z}`, value: '_No map yet_', inline: true };
+        if (!zd) return { name: zoneTitle(z), value: '_No map yet_', inline: true };
         const withInfo = zd.towers.filter(t => reports.some(r => r.zone === z && r.towerId === t.id)).length;
         const called = calls.filter(c => c.zone === z).length;
-        return { name: `Zone ${z}`, value: `${zd.towers.length} towers\n${withInfo} with info\n${called} called`, inline: true };
+        return { name: zoneTitle(z), value: `${zd.towers.length} towers\n${withInfo} with info\n${called} called`, inline: true };
       });
       return { embeds: [{ color: COLOR, title: warTitle(w), url: shareUrl(site, share.code), fields,
-        description: `🔗 ${shareUrl(site, share.code)}\nValid until ${ts(share.expiresAt, 'f')}${share.renewed ? ' (new link)' : ''}\nUse \`/tower z1-10\` to see one tower.` }] };
+        description: `🔗 ${shareUrl(site, share.code)}\nValid until ${ts(share.expiresAt, 'f')}${share.renewed ? ' (new link)' : ''}\nUse \`/tower A3\` to see one tower (\`Amain\` stronghold, \`AF1\` fortress).` }] };
     });
 
     case 'tower': return deferred(it, env, ctx, async () => {
@@ -135,7 +135,7 @@ export async function handle(it, env, ctx, origin) {
       lines.push(reps.length ? `${reps.length} screenshot(s):` : '_No info yet. Send one with `/send-wardata`._');
       reps.slice(-10).forEach(r => lines.push(`• ${r.read?.[1] ? `vs ${md(r.read[1])} · ` : ''}${md(r.nick || '?')} ${r.createdAt ? ts(r.createdAt) : ''}${r.notes ? `\n  > ${md(clip(r.notes, 200))}` : ''}`));
       const share = w.share?.code && new Date(w.share.expiresAt) > new Date() ? `\n🔗 ${shareUrl(site, w.share.code)}` : '';
-      const embeds = [{ color: reps.length ? OK : COLOR, title: `${towerCode(zone, tower.n)} · ${clip(tower.name || '?', 60)}${tower.stronghold ? ' ★ stronghold' : ''}`, description: clip(lines.join('\n') + share, 4000), footer: { text: warTitle(w).replace(/\\/g, '') } }];
+      const embeds = [{ color: reps.length ? OK : COLOR, title: `${tower.code} · ${clip(tower.name || '?', 60)}${tower.stronghold ? ' · stronghold' : tower.fort ? ' · fortress' : ''}`, description: clip(lines.join('\n') + share, 4000), footer: { text: warTitle(w).replace(/\\/g, '') } }];
       // capturas (las 4 más nuevas): las del bot con su URL vigente; las subidas en el sitio (data URL) como adjunto
       const files = [];
       for (const r of reps.slice(-4).reverse()) {
@@ -176,8 +176,9 @@ export async function handle(it, env, ctx, origin) {
       const { gw } = await C();
       const w = await currentWar(gw);
       const [calls, zones] = await Promise.all([gw.calls(w.id), gw.zones(w.id)]);
-      const rows = calls.map(c => ({ ...c, n: GW.towerN(zones, c.zone, c.towerId) || c.n })).sort((a, b) => a.zone.localeCompare(b.zone) || a.n - b.n)
-        .map(c => `📌 **${towerCode(c.zone, c.n)}** ${md(c.name || '')} → ${md(c.user)} ${ts(c.at)}`);
+      const order = c => zones[c.zone]?.towers.findIndex(t => t.id === c.towerId) ?? 99;
+      const rows = calls.map(c => ({ ...c, code: GW.towerCodeOf(zones, c.zone, c.towerId) || c.code || `${ZONE_LETTER[c.zone]}?` })).sort((a, b) => a.zone.localeCompare(b.zone) || order(a) - order(b))
+        .map(c => `📌 **${c.code}** ${md(c.name || '')} → ${md(c.user)} ${ts(c.at)}`);
       return { embeds: [{ color: COLOR, title: `Calls · ${warTitle(w)}`, description: clip(rows.join('\n') || '_No towers called._', 4000) }] };
     });
 
@@ -188,12 +189,12 @@ export async function handle(it, env, ctx, origin) {
       const zs = o.zone ? [String(o.zone)] : ZONES;
       const fields = zs.map(z => {
         const zd = zones[z];
-        if (!zd) return { name: `Zone ${z}`, value: '_No map yet_' };
+        if (!zd) return { name: zoneTitle(z), value: '_No map yet_' };
         const free = zd.towers.filter(t => !calls.some(c => c.zone === z && c.towerId === t.id));
-        const rows = free.map(t => `${reports.some(r => r.zone === z && r.towerId === t.id) ? '✅' : '⬜'} \`${towerCode(z, t.n)}\` ${md(clip(t.name || '?', 24))}${t.stronghold ? ' ★' : ''}`);
-        return { name: `Zone ${z} · ${free.length}/${zd.towers.length} free`, value: clip(rows.join('\n') || '_All called_ 🎯', 1024) };
+        const rows = free.map(t => `${reports.some(r => r.zone === z && r.towerId === t.id) ? '✅' : '⬜'} \`${t.code}\` ${md(clip(t.name || '?', 24))}`);
+        return { name: `${zoneTitle(z)} · ${free.length}/${zd.towers.length} free`, value: clip(rows.join('\n') || '_All called_ 🎯', 1024) };
       });
-      return { embeds: [{ color: COLOR, title: `Free towers · ${warTitle(w)}`, description: '✅ = has info · ⬜ = no info yet · `/call z1-5` to reserve', fields }] };
+      return { embeds: [{ color: COLOR, title: `Free towers · ${warTitle(w)}`, description: '✅ = has info · ⬜ = no info yet · `/call A3` to reserve', fields }] };
     });
 
     case 'upload-zones': {
@@ -217,7 +218,7 @@ export async function handle(it, env, ctx, origin) {
           // torre indicada: no hace falta OCR, se guarda al tiro
           const { zone, tower } = await towerFromCode(gw, w, o.tower);
           const img = await fetch(a.url); if (!img.ok) throw new Error('could not download the screenshot');
-          const ref = await storeFile(env.DISCORD_TOKEN, c.storage, { name: a.filename || 'duel.png', type: a.content_type, data: await img.arrayBuffer() }, `${warTitle(w)} · ${towerCode(zone, tower.n)} ${tower.name} · ${user.name}`);
+          const ref = await storeFile(env.DISCORD_TOKEN, c.storage, { name: a.filename || 'duel.png', type: a.content_type, data: await img.arrayBuffer() }, `${warTitle(w)} · ${tower.code} ${tower.name} · ${user.name}`);
           await gw.addReport(w.id, { zone, towerId: tower.id, name: tower.name, read: [], notes: o.notes || '', by, nick: user.name }, imgUrl(bot, ref));
           return { embeds: [{ color: OK, description: `✅ Saved to ${twLabel(zone, tower)}${o.notes ? `\n> ${md(o.notes)}` : ''}`, thumbnail: { url: ref.url } }] };
         }

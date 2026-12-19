@@ -1,0 +1,31 @@
+# Marca las fortalezas en los mapas ya guardados (para los nombres AF1/AF2). Se corre a mano:
+# Actions → Bot migrate forts → Run workflow. Sin marcar "apply" solo muestra qué haría (no escribe nada).
+name: Bot migrate forts
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Write the changes (unchecked = dry run, only shows what would change)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bot/ocr/package-lock.json
+      - working-directory: bot/ocr
+        run: npm ci --no-audit --no-fund
+      - name: Mark fortresses
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          APPLY: ${{ inputs.apply }}
+        run: node bot/ocr/migrate-forts.mjs $([ "$APPLY" = "true" ] && echo --apply)

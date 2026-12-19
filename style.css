@@ -81,6 +81,7 @@ ol.top li span { display:inline-block; min-width:110px; }
 .mk.has { background:var(--ok); }
 .mk.none { background:#5b6478; }
 .mk.sh { border-color:#f0c96a; }
+.mk.ft { border-color:#ff8a65; }
 .towers { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:6px; }
 .tw .mk-n { min-width:22px; text-align:center; color:var(--muted); }
 .tw input { width:140px; }

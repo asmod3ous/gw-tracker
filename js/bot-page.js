@@ -31,7 +31,8 @@ const T = {
     ],
     perms: [['Ver canal', 'para encontrar el canal'], ['Enviar mensajes', 'para guardar cada captura'], ['Adjuntar archivos', 'las capturas van como adjunto'], ['Insertar enlaces', 'para mostrar las imágenes'], ['Leer el historial de mensajes', 'para volver a mostrar capturas antiguas']],
     roleNote: '<b>¿Quién puede usar cada comando?</b> <code>/create-war</code>, <code>/upload-zones</code> y <code>/setup</code> vienen solo para admins. Para abrirlos a un rol (por ejemplo oficiales): Ajustes del servidor → <b>Integraciones</b> → el bot → elige el comando y agrega el rol.',
-    towersNote: '<b>Números de torre:</b> <code>z1-1</code> es el bastión de la zona 1; el resto va por filas del mapa, de arriba abajo y de izquierda a derecha. En la pestaña <i>Info enemiga</i> del sitio ves el mismo número sobre cada torre.',
+    towersNote: '<b>Nombres de las torres:</b> zonas <b>A</b> = Left, <b>B</b> = Mid, <b>C</b> = Right. <code>Amain</code> es el bastión, <code>AF1</code> la fortaleza de más a la derecha y <code>AF2</code> la otra, y <code>A1</code>…<code>A7</code> las torres por filas, de arriba abajo y de izquierda a derecha. La pestaña <i>Info enemiga</i> del sitio muestra el mismo nombre sobre cada torre. El formato viejo <code>z1-5</code> sigue funcionando.',
+    diagram: 'Ejemplo con las 3 zonas (a la derecha de cada torre, el nombre que usa el juego):',
     groups: { war: 'Cada GW', calls: 'Calls (reservar torres)', setup: 'Configuración' }, examples: 'Ejemplos', helpNote: 'En Discord, <code>/help</code> muestra esta guía y <code>/help command:/call</code> la ayuda de un comando.',
   },
   en: {
@@ -50,7 +51,8 @@ const T = {
     ],
     perms: [['View Channel', 'to find the channel'], ['Send Messages', 'to store each screenshot'], ['Attach Files', 'screenshots are attachments'], ['Embed Links', 'to show the images'], ['Read Message History', 'to show old screenshots again']],
     roleNote: '<b>Who can use each command?</b> <code>/create-war</code>, <code>/upload-zones</code> and <code>/setup</code> are admin-only by default. To open them to a role (e.g. officers): Server Settings → <b>Integrations</b> → the bot → pick the command and add the role.',
-    towersNote: '<b>Tower numbers:</b> <code>z1-1</code> is zone 1\'s stronghold; the rest go by map rows, top to bottom and left to right. The website\'s <i>Enemy intel</i> tab shows the same number on each tower.',
+    towersNote: '<b>Tower names:</b> zones <b>A</b> = Left, <b>B</b> = Mid, <b>C</b> = Right. <code>Amain</code> is the stronghold, <code>AF1</code> the right-most fortress and <code>AF2</code> the other, and <code>A1</code>…<code>A7</code> the towers by rows, top to bottom and left to right. The website\'s <i>Enemy intel</i> tab shows the same name on each tower. The old <code>z1-5</code> format still works.',
+    diagram: 'Example with the 3 zones (to the right of each tower, the in-game label):',
     groups: { war: 'Every war', calls: 'Calls (reserve towers)', setup: 'Setup' }, examples: 'Examples', helpNote: 'In Discord, <code>/help</code> shows this guide and <code>/help command:/call</code> the help of one command.',
   },
 };
@@ -83,6 +85,7 @@ function render() {
     <section class="card" id="commands">
       <h2>${esc(t.cmds)}</h2>
       <div class="note">${t.towersNote}</div>
+      <details><summary class="muted">${esc(t.diagram)}</summary><img src="img/tower-names.jpg" alt="A/B/C" style="width:100%;border-radius:8px;margin-top:8px" loading="lazy"></details>
       ${cmds}
       <p class="muted">${t.helpNote}</p>
     </section>`;
