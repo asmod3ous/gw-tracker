@@ -4,7 +4,7 @@
 // Firestore (botJobs) y se lanza el workflow de GitHub Actions bot-ocr.yml, que edita la respuesta al terminar.
 //
 // Variables (secretos del Worker, los sube el deploy desde los secrets de GitHub):
-//   DISCORD_PUBLIC_KEY, DISCORD_APP_ID, DISCORD_TOKEN, DISCORD_GUILD_ID, STORAGE_CHANNEL_ID, CLAN_ID,
+//   DISCORD_PUBLIC_KEY, DISCORD_APP_ID, DISCORD_TOKEN, DISCORD_GUILD_ID, STORAGE_CHANNEL_ID, CLAN_ID (servidor de casa),
 //   FIREBASE_SA (JSON de la cuenta de servicio), GH_TOKEN (token con Actions: write sobre el repo)
 // Variables normales (wrangler.toml): GH_REPO, GH_REF, SITE_URL, BOT_URL (opcional; por defecto el origen del Worker)
 import { verifyDiscord, api, editOriginal, storeFile, freshUrl, options, displayName, userId, hasPerm, PERM, EPHEMERAL } from '../lib/discord.js';
@@ -57,7 +57,18 @@ function deferred(it, env, ctx, work, ephemeral = false) {
 
 export function context(env, origin) {
   const fs = new Firestore(JSON.parse(env.FIREBASE_SA), env.FIRESTORE_EMULATOR ? { emulator: env.FIRESTORE_EMULATOR } : {});
-  return { fs, gw: new GW(fs, env.CLAN_ID), site: env.SITE_URL || 'https://asmod3ous.github.io/gw-tracker/', bot: env.BOT_URL || origin };
+  return { fs, site: env.SITE_URL || 'https://asmod3ous.github.io/gw-tracker/', bot: env.BOT_URL || origin };
+}
+
+/**
+ * Clan y canal de capturas de un servidor de Discord. El servidor "de casa" (DISCORD_GUILD_ID) usa los secrets
+ * CLAN_ID y STORAGE_CHANNEL_ID; los demás se vinculan con /setup y quedan activos cuando el dueño del bot los aprueba
+ * con /approve-server desde el servidor de casa: discordGuilds/{guildId} {clanId, clanName, storageChannelId, status}.
+ */
+export async function guildConfig(env, fs, guildId) {
+  if (guildId === env.DISCORD_GUILD_ID) return { home: true, clanId: env.CLAN_ID, storage: env.STORAGE_CHANNEL_ID };
+  const d = await fs.get(`discordGuilds/${guildId}`);
+  return d?.status === 'active' ? { home: false, clanId: d.clanId, storage: d.storageChannelId, doc: d } : { home: false, doc: d };
 }
 
 async function currentWar(gw, number) {
@@ -77,20 +88,27 @@ async function towerFromCode(gw, war, code) {
 const warTitle = w => `GW #${w.number} vs ${md(w.enemy)}`;
 
 export async function handle(it, env, ctx, origin) {
-  if (it.guild_id !== env.DISCORD_GUILD_ID) return reply('This bot only works in its home server.', null, true);
+  if (!it.guild_id) return reply('Use the bot inside a server.', null, true);
   const name = it.data.name, o = options(it), user = { id: userId(it), name: displayName(it) }, by = 'discord:' + user.id;
-  const C = () => context(env, origin);
+  // contexto del servidor: su clan y su canal de capturas (o error si no está vinculado/aprobado)
+  const C = async () => {
+    const c = context(env, origin), g = await guildConfig(env, c.fs, it.guild_id);
+    if (!g.clanId) throw new UserError(g.doc?.status === 'pending' ? '⏳ This server is waiting for the bot owner to approve it.'
+      : 'This server is not linked to a clan yet. An admin can run `/setup clan:<clan code> storage:<private channel>`.');
+    return { ...c, gw: new GW(c.fs, g.clanId), clanId: g.clanId, storage: g.storage };
+  };
+  if (['setup', 'servers', 'approve-server'].includes(name)) return admin(name, it, o, user, env, ctx, origin);
 
   switch (name) {
     case 'create-war': return deferred(it, env, ctx, async () => {
-      const { gw, site } = C();
+      const { gw, site } = await C();
       const w = await gw.createWar({ enemy: o.enemy.trim().slice(0, 40), number: o.number, by });
       return { embeds: [{ color: OK, title: `⚔️ ${warTitle(w)} created`, url: shareUrl(site, w.share.code),
         description: `Public link (read-only, no login), valid until ${ts(w.share.expiresAt, 'f')}:\n${shareUrl(site, w.share.code)}\n\nNext: upload the zone maps with \`/upload-zones\`.` }] };
     });
 
     case 'zones': return deferred(it, env, ctx, async () => {
-      const { gw, site } = C();
+      const { gw, site } = await C();
       const w = await currentWar(gw, o.war);
       const [zones, reports, calls, share] = await Promise.all([gw.zones(w.id), gw.reports(w.id), gw.calls(w.id), gw.ensureShare(w, by)]);
       const fields = ZONES.map(z => {
@@ -105,7 +123,7 @@ export async function handle(it, env, ctx, origin) {
     });
 
     case 'tower': return deferred(it, env, ctx, async () => {
-      const { gw, site, fs } = C();
+      const { gw, site } = await C();
       const w = await currentWar(gw, o.war);
       const { zone, tower } = await towerFromCode(gw, w, o.tower);
       const [reports, call] = await Promise.all([gw.reports(w.id), gw.getCall(w.id, zone, tower.id)]);
@@ -133,7 +151,7 @@ export async function handle(it, env, ctx, origin) {
     });
 
     case 'call': return deferred(it, env, ctx, async () => {
-      const { gw } = C();
+      const { gw } = await C();
       const w = await currentWar(gw);
       const { zone, tower } = await towerFromCode(gw, w, o.tower);
       const r = await gw.call(w.id, zone, tower, user);
@@ -142,7 +160,7 @@ export async function handle(it, env, ctx, origin) {
     });
 
     case 'uncall': return deferred(it, env, ctx, async () => {
-      const { gw } = C();
+      const { gw } = await C();
       const w = await currentWar(gw);
       const { zone, tower } = await towerFromCode(gw, w, o.tower);
       const c = await gw.getCall(w.id, zone, tower.id);
@@ -153,7 +171,7 @@ export async function handle(it, env, ctx, origin) {
     });
 
     case 'calls': return deferred(it, env, ctx, async () => {
-      const { gw } = C();
+      const { gw } = await C();
       const w = await currentWar(gw);
       const [calls, zones] = await Promise.all([gw.calls(w.id), gw.zones(w.id)]);
       const rows = calls.map(c => ({ ...c, n: GW.towerN(zones, c.zone, c.towerId) || c.n })).sort((a, b) => a.zone.localeCompare(b.zone) || a.n - b.n)
@@ -165,9 +183,9 @@ export async function handle(it, env, ctx, origin) {
       const atts = [o.image1, o.image2, o.image3].filter(Boolean);
       if (atts.some(a => !/^image\//.test(a.content_type || ''))) return reply('Only images, please (PNG or JPG screenshots of the zone maps).', null, true);
       return deferred(it, env, ctx, async () => {
-        const { gw, fs, bot } = C();
+        const c = await C(), { gw, fs, bot } = c;
         const w = await currentWar(gw, o.war);
-        await queueOcr(env, fs, { kind: 'zones', botUrl: bot, gid: w.id, images: atts.map(a => ({ url: a.url, name: a.filename })), user, token: it.token });
+        await queueOcr(env, fs, { kind: 'zones', botUrl: bot, clanId: c.clanId, storageChannelId: c.storage, gid: w.id, images: atts.map(a => ({ url: a.url, name: a.filename })), user, token: it.token });
         return { embeds: [{ color: COLOR, description: `⏳ Reading ${atts.length} map(s) for ${warTitle(w)}… (about a minute)` }] };
       });
     }
@@ -176,17 +194,17 @@ export async function handle(it, env, ctx, origin) {
       const a = o.image;
       if (!/^image\//.test(a?.content_type || '')) return reply('Only images, please (a screenshot of the duel / VS screen).', null, true);
       return deferred(it, env, ctx, async () => {
-        const { gw, fs, bot } = C();
+        const c = await C(), { gw, fs, bot } = c;
         const w = await currentWar(gw, o.war);
         if (o.tower) {
           // torre indicada: no hace falta OCR, se guarda al tiro
           const { zone, tower } = await towerFromCode(gw, w, o.tower);
           const img = await fetch(a.url); if (!img.ok) throw new Error('could not download the screenshot');
-          const ref = await storeFile(env.DISCORD_TOKEN, env.STORAGE_CHANNEL_ID, { name: a.filename || 'duel.png', type: a.content_type, data: await img.arrayBuffer() }, `${warTitle(w)} · ${towerCode(zone, tower.n)} ${tower.name} · ${user.name}`);
+          const ref = await storeFile(env.DISCORD_TOKEN, c.storage, { name: a.filename || 'duel.png', type: a.content_type, data: await img.arrayBuffer() }, `${warTitle(w)} · ${towerCode(zone, tower.n)} ${tower.name} · ${user.name}`);
           await gw.addReport(w.id, { zone, towerId: tower.id, name: tower.name, read: [], notes: o.notes || '', by, nick: user.name }, imgUrl(bot, ref));
           return { embeds: [{ color: OK, description: `✅ Saved to ${twLabel(zone, tower)}${o.notes ? `\n> ${md(o.notes)}` : ''}`, thumbnail: { url: ref.url } }] };
         }
-        await queueOcr(env, fs, { kind: 'duel', botUrl: bot, gid: w.id, images: [{ url: a.url, name: a.filename }], notes: o.notes || '', user, token: it.token });
+        await queueOcr(env, fs, { kind: 'duel', botUrl: bot, clanId: c.clanId, storageChannelId: c.storage, gid: w.id, images: [{ url: a.url, name: a.filename }], notes: o.notes || '', user, token: it.token });
         return { embeds: [{ color: COLOR, description: `⏳ Reading the duel screenshot for ${warTitle(w)}… (about a minute)` }] };
       });
     }
@@ -194,9 +212,57 @@ export async function handle(it, env, ctx, origin) {
   return reply('Unknown command.', null, true);
 }
 
+// ---------- otros servidores: /setup (su admin) y /servers, /approve-server (dueño del bot, en el servidor de casa) ----------
+function admin(name, it, o, user, env, ctx, origin) {
+  const home = it.guild_id === env.DISCORD_GUILD_ID;
+  if (name === 'setup') {
+    if (home) return reply('This is the home server: it is configured with the bot secrets, no `/setup` needed.', null, true);
+    if (!hasPerm(it, PERM.MANAGE_GUILD)) return reply('Only server admins (Manage Server) can run `/setup`.', null, true);
+    return deferred(it, env, ctx, async () => {
+      const { fs } = context(env, origin);
+      const code = String(o.clan || '').trim();
+      const clan = /^[A-Za-z0-9_-]{4,40}$/.test(code) ? await fs.get(`clans/${code}`, ['name']) : null;
+      if (!clan) throw new UserError(`No clan with code \`${clip(code, 40)}\`. Use the *invite code* shown on the website.`);
+      const ch = o.storage;
+      // prueba que el bot pueda escribir en el canal privado antes de guardar nada
+      try { await api(env.DISCORD_TOKEN, `/channels/${ch}/messages`, { method: 'POST', body: { content: '🗄️ gw-tracker will store war screenshots in this channel. Keep it private.' } }); }
+      catch { throw new UserError(`I can't post in <#${ch}>. Edit the channel → Permissions → add the bot with View Channel, Send Messages, Attach Files, Embed Links and Read Message History, then run \`/setup\` again.`); }
+      const guildName = (await api(env.DISCORD_TOKEN, `/guilds/${it.guild_id}`).catch(() => null))?.name || '';
+      const prev = await fs.get(`discordGuilds/${it.guild_id}`);
+      const sameClan = prev?.status === 'active' && prev.clanId === code;
+      const ops = [{ set: `discordGuilds/${it.guild_id}`, data: { clanId: code, clanName: clan.name || '', storageChannelId: ch, guildName, status: sameClan ? 'active' : 'pending', requestedBy: user.name, requestedById: user.id, requestedAt: new Date() } }];
+      if (prev?.storageChannelId && prev.storageChannelId !== ch) ops.push({ delete: `discordChannels/${prev.storageChannelId}` });
+      if (sameClan) ops.push({ set: `discordChannels/${ch}`, data: { guildId: it.guild_id } });
+      await fs.commit(ops);
+      if (sameClan) return { embeds: [{ color: OK, description: `✅ Storage channel changed to <#${ch}>. Clan: **${md(clan.name || code)}**.` }] };
+      // aviso al dueño del bot en el canal de capturas del servidor de casa
+      await api(env.DISCORD_TOKEN, `/channels/${env.STORAGE_CHANNEL_ID}/messages`, { method: 'POST', body: { allowed_mentions: { parse: [] },
+        content: `🆕 Server **${md(guildName || it.guild_id)}** (\`${it.guild_id}\`) wants to use the bot with clan **${md(clan.name || code)}** (requested by ${md(user.name)}).\nApprove: \`/approve-server server:${it.guild_id}\`` } }).catch(() => {});
+      return { embeds: [{ color: WARN, description: `⏳ Request sent: this server → clan **${md(clan.name || code)}**, screenshots in <#${ch}>.\nThe bot owner has to approve it; after that all commands work here.` }] };
+    }, true);
+  }
+  if (!home) return reply('This command only works in the bot owner\'s server.', null, true);
+  if (!hasPerm(it, PERM.MANAGE_GUILD)) return reply('Only admins (Manage Server) can use this.', null, true);
+  if (name === 'servers') return deferred(it, env, ctx, async () => {
+    const { fs } = context(env, origin);
+    const all = await fs.list('discordGuilds');
+    const rows = all.map(g => `${g.status === 'active' ? '✅' : g.status === 'revoked' ? '⛔' : '⏳'} **${md(g.guildName || g.id)}** \`${g.id}\` → ${md(g.clanName || g.clanId)} · by ${md(g.requestedBy || '?')}${g.requestedAt ? ' ' + ts(g.requestedAt) : ''}`);
+    return { embeds: [{ color: COLOR, title: 'Servers using the bot', description: clip(rows.join('\n') || '_Only this server._', 4000) }] };
+  }, true);
+  if (name === 'approve-server') return deferred(it, env, ctx, async () => {
+    const { fs } = context(env, origin);
+    const id = String(o.server || '').trim(), g = /^\d{5,25}$/.test(id) ? await fs.get(`discordGuilds/${id}`) : null;
+    if (!g) throw new UserError(`No request from server \`${clip(id, 30)}\`. See \`/servers\`.`);
+    const revoke = o.action === 'revoke';
+    await fs.commit([{ update: `discordGuilds/${id}`, data: { status: revoke ? 'revoked' : 'active', reviewedBy: user.name, reviewedAt: new Date() } },
+      revoke ? { delete: `discordChannels/${g.storageChannelId}` } : { set: `discordChannels/${g.storageChannelId}`, data: { guildId: id } }]);
+    return { embeds: [{ color: revoke ? ERR : OK, description: `${revoke ? '⛔ Revoked' : '✅ Approved'}: **${md(g.guildName || id)}** → clan **${md(g.clanName || g.clanId)}**.` }] };
+  }, true);
+}
+
 /** Guarda el trabajo en Firestore y lanza el workflow de OCR (GitHub Actions). El token de la interacción no va en el workflow (los logs son públicos). */
 export async function queueOcr(env, fs, job) {
-  const id = await GW.addJob(fs, { ...job, clanId: env.CLAN_ID, appId: env.DISCORD_APP_ID });
+  const id = await GW.addJob(fs, { ...job, appId: env.DISCORD_APP_ID });
   const repo = env.GH_REPO || 'asmod3ous/gw-tracker';
   const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/bot-ocr.yml/dispatches`, {
     method: 'POST', headers: { authorization: 'Bearer ' + env.GH_TOKEN, accept: 'application/vnd.github+json', 'user-agent': 'gw-tracker-bot', 'content-type': 'application/json' },
@@ -208,9 +274,11 @@ export async function queueOcr(env, fs, job) {
 /** /img/{canal}/{mensaje}: redirige a la URL vigente del adjunto guardado en el canal privado (las URLs de Discord vencen). */
 async function image(url, env) {
   const m = url.pathname.match(/^\/img\/(\d{5,25})\/(\d{5,25})$/);
-  if (!m || m[1] !== env.STORAGE_CHANNEL_ID) return new Response('Not found', { status: 404 });
+  if (!m) return new Response('Not found', { status: 404 });
   const cache = caches.default, key = new Request(url.origin + url.pathname);
   const hit = await cache.match(key); if (hit) return hit;
+  // solo canales de capturas: el del servidor de casa o el de un servidor aprobado (discordChannels/{canal})
+  if (m[1] !== env.STORAGE_CHANNEL_ID && !await context(env, url.origin).fs.get(`discordChannels/${m[1]}`).catch(() => null)) return new Response('Not found', { status: 404 });
   const u = await freshUrl(env.DISCORD_TOKEN, m[1], m[2]).catch(() => null);
   if (!u) return new Response('Not found', { status: 404 });
   const ex = parseInt(new URL(u).searchParams.get('ex') || '0', 16) * 1000;

@@ -27,6 +27,14 @@ gastar la cuota de Firestore.
 | `/uncall z1-10` | Libera la torre (quien la calleó o un admin). |
 | `/calls` | Torres calleadas de la GW actual. |
 
+**Otros servidores** (ver *Varios clanes* abajo):
+
+| Comando | Qué hace |
+|---|---|
+| `/setup clan:<código> storage:<canal privado>` | Admin de otro servidor: vincula su servidor a su clan. Queda pendiente hasta que lo apruebes. |
+| `/servers` | Tú, en tu servidor: lista los servidores que usan el bot y su estado. |
+| `/approve-server server:<id> [action:revoke]` | Tú, en tu servidor: aprueba (o corta) un servidor. |
+
 **Numeración de torres**: `z1-1` es el bastión; el resto va por filas del mapa, de arriba abajo y de izquierda a
 derecha (`js/towers.js`). El sitio muestra el mismo número en el mapa y en la lista.
 
@@ -81,6 +89,20 @@ Cada push a `main` que toque `bot/` vuelve a desplegar solo.
 ### Dominio propio (opcional)
 Si pasas los DNS de tu dominio a Cloudflare (gratis), en el Worker → *Settings → Domains & Routes* puedes agregar
 `bot.tudominio.cl`. Las URLs de imágenes ya guardadas siguen apuntando a `workers.dev`, que sigue funcionando.
+
+## Varios clanes (otros servidores)
+Un solo bot sirve a varios clanes: cada servidor de Discord queda vinculado a **un** clan y guarda sus capturas en
+**su propio** canal privado. Tu servidor sigue usando los secrets (`DISCORD_GUILD_ID`, `CLAN_ID`, `STORAGE_CHANNEL_ID`)
+y no necesita `/setup`.
+
+1. Para que otros puedan invitar el bot: portal de Discord → *Bot* → **Public Bot** activado, y les pasas la URL de invitación (paso 5 de *Discord*).
+2. El admin del otro servidor crea un canal privado, agrega el bot con los permisos del paso 6 y corre `/setup clan:<código para invitar de su clan> storage:#su-canal`. El bot prueba que puede escribir ahí.
+3. Te llega un aviso en tu `gw-storage` con el comando listo: `/approve-server server:<id>`. Hasta que lo apruebes, ese servidor no puede leer ni escribir nada. Así nadie puede enlazar un clan ajeno solo por saber su código.
+4. `/approve-server server:<id> action:revoke` lo corta (comandos e imágenes).
+
+Datos: `discordGuilds/{guildId}` `{clanId, clanName, storageChannelId, guildName, status: pending|active|revoked, requestedBy…}` y `discordChannels/{canal}` `{guildId}` (canales de capturas aprobados, para `/img`). Solo el bot los toca.
+
+Los comandos se registran de forma **global** (sirven en todos los servidores donde esté el bot); el deploy borra los que había solo en tu servidor para que no salgan repetidos.
 
 ## Pruebas
 - Punta a punta contra el emulador de Firestore, con Discord y GitHub simulados:

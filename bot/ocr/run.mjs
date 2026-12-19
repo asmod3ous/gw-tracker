@@ -81,7 +81,7 @@ export async function runJob(jobId) {
         if (r.kind !== 'map' || !r.zone) { embeds.push({ color: 0xed4245, description: `Image ${i + 1}: this doesn't look like a zone map (I can't see the 3-part zone bar at the bottom right).` }); continue; }
         const old = await gw.zone(job.gid, r.zone);
         const towers = keepTowerIds(r.towers, old?.towers || []);
-        const ref = await storeFile(E.DISCORD_TOKEN, E.STORAGE_CHANNEL_ID, file, `${title} · zone ${r.zone} · ${job.user.name}`);
+        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · zone ${r.zone} · ${job.user.name}`);
         await gw.saveZone(job.gid, r.zone, { image: imgUrl(job.botUrl || E.BOT_URL, ref), towers, by });
         const ordered = orderTowers(towers);
         const doubt = new Set(r.towers.filter(t => !t.name || (t.conf != null && t.conf < 70)).map(t => t.name));
@@ -93,7 +93,7 @@ export async function runJob(jobId) {
         const zl = Object.entries(zones).map(([zone, z]) => ({ zone, towers: z.towers }));
         const m = zl.length ? matchTower([r.defender, ...(r.defenderAlts || [])], zl) : null;
         const tower = m ? zones[m.zone].towers.find(t => t.id === m.towerId) : null;
-        const ref = await storeFile(E.DISCORD_TOKEN, E.STORAGE_CHANNEL_ID, file, `${title} · ${tower ? towerCode(m.zone, tower.n) + ' ' + tower.name : 'unassigned'} · ${job.user.name}`);
+        const ref = await storeFile(E.DISCORD_TOKEN, job.storageChannelId || E.STORAGE_CHANNEL_ID, file, `${title} · ${tower ? towerCode(m.zone, tower.n) + ' ' + tower.name : 'unassigned'} · ${job.user.name}`);
         await gw.addReport(job.gid, { zone: m?.zone || '', towerId: m?.towerId || '', name: tower?.name || '', read: [r.defender || '', r.attacker || ''], notes: job.notes || '', by, nick: job.user.name }, imgUrl(job.botUrl || E.BOT_URL, ref));
         if (tower) embeds.push({ color: m.weak ? 0xf0b232 : 0x3ba55d, thumbnail: { url: ref.url },
           description: `✅ Saved to **${towerCode(m.zone, tower.n)}** ${md(tower.name)}${tower.stronghold ? ' ★' : ''}${m.weak ? `\n⚠️ Probable match (read "${md(r.defender)}"). If it's wrong, move it on the website.` : ''}${job.notes ? `\n> ${md(job.notes)}` : ''}` });
