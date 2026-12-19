@@ -99,7 +99,7 @@ export const EN = {
   'Puntaje MVP calculado dentro de cada clan (ver fórmula en el dashboard) y ordenado entre todos los clanes.': 'MVP score computed within each clan (see the formula on the dashboard) and sorted across all clans.',
   'Nuevo nombre de la comunidad': 'New community name', '¿Borrar esta comunidad? Los clanes no se borran, solo dejan de estar agrupados.': 'Delete this community? Clans are not deleted, they just stop being grouped.',
   // cabecera y navegación
-  'Modo local (sin Firebase)': 'Local mode (no Firebase)', 'Pantalla pública': 'Public page', 'Cargando…': 'Loading…',
+  'Modo local (sin Firebase)': 'Local mode (no Firebase)', 'Pantalla pública': 'Public page', 'Bot de Discord': 'Discord bot', 'Añadir el bot a tu servidor de Discord': 'Add the bot to your Discord server', 'Cargando…': 'Loading…',
   'Temporada': 'Season', 'Semanas': 'Weeks', 'Jugadores': 'Players', 'Clan': 'Clan', 'Admin': 'Admin', 'Cargar capturas': 'Upload screenshots',
   'Salir': 'Sign out', 'Entrar': 'Sign in', 'Idioma / Language': 'Idioma / Language',
   '+ Crear o unirse…': '+ Create or join…',
@@ -168,7 +168,7 @@ export const EN = {
   'Tu rol:': 'Your role:', 'Tu UID:': 'Your UID:', 'Ajustes': 'Settings',
   'Ataques posibles por semana (por jugador)': 'Possible attacks per week (per player)',
   'Se usa para calcular "no hechos" y participación. Se puede ajustar en cada carga.': 'Used to calculate "undone" and participation. Can be adjusted on each upload.',
-  'Pantalla pública': 'Public page',
+  'Pantalla pública': 'Public page', 'Bot de Discord': 'Discord bot', 'Añadir el bot a tu servidor de Discord': 'Add the bot to your Discord server',
   'Publica un ranking resumido (nombres de jugadores, rango y winrates de la temporada) visible para cualquiera en': 'Publish a summary ranking (player names, rank and season winrates) visible to anyone at',
   ', sin login. Es opcional y puedes retirarlo cuando quieras.': ', no login needed. It is optional and you can take it down any time.',
   'Publicar / actualizar': 'Publish / update', 'Retirar': 'Remove', 'Publicado.': 'Published.', 'Retirado.': 'Removed.',
