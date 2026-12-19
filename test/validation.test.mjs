@@ -49,6 +49,25 @@ const wr = weekTable([bad, good], good, {}, 9).find(x => x.pid === 'r');
 ok('rebase: la semana no resta el dato malo y se marca', wr.ow === 55 && wr.flags.includes('rebase') && !wr.flags.includes('baja'));
 ok('rebase: reweek cuenta desde la semana 1', reweekSnapshot(good, bad, 8, 9).entries.r.weeks === 8 && reweekSnapshot(good, bad, 8, 9).entries.r.undone === 13);
 
+// --- sin registro anterior con acumulado de temporada (nombre mal leído antes) ---
+const nb = { date: '2026-12-19', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { z: mk(50, 6, 7, { weeks: 7, undone: 0, rebase: true }) } };
+const wz = weekTable([bad, nb], nb, {}, 9).find(x => x.pid === 'z');
+ok('sin registro anterior + rebase: se marca Base corregida y no Nuevo', wz.flags.includes('rebase') && !wz.flags.includes('nuevo'));
+
+// --- unir jugadores (nombre mal leído creó un repetido) ---
+const { mergePlayerSnapshots } = await import(base + 'stats.js');
+const s5 = { date: '2026-11-28', season: 'T', weekNo: 5, possibleAttacks: 45, entries: { v: mk(30, 5, 5, { weeks: 5, undone: 5 }) } };
+const s6 = { date: '2026-12-05', season: 'T', weekNo: 6, possibleAttacks: 9, entries: { x: mk(38, 5, 6, { weeks: 6, undone: 0 }) } }; // "Veral8" leído mal, quedó como nuevo
+const s7 = { date: '2026-12-12', season: 'T', weekNo: 7, possibleAttacks: 9, entries: { v: mk(45, 6, 7, { weeks: 7, undone: 0, rebase: true }) } }; // vuelve bien leído, base por no tener registro anterior
+const m = mergePlayerSnapshots([s5, s6, s7], 'x', 'v', 'Vera18', 9);
+const m6 = m.changed.find(s => s.date === '2026-12-05'), m7 = m.changed.find(s => s.date === '2026-12-12');
+ok('merge: el registro del repetido pasa al jugador correcto', m6 && !m6.entries.x && m6.entries.v.name === 'Vera18');
+ok('merge: el periodo del repetido cuenta 1 semana y sus no hechos (9 − 9 = 0)', m6.entries.v.weeks === 1 && m6.entries.v.undone === 0);
+ok('merge: la base automática siguiente se quita y cuenta su periodo (9 − 9 = 0)', m7 && !m7.entries.v.rebase && m7.entries.v.weeks === 1 && m7.entries.v.undone === 0);
+const stm = seasonTable([s5, m6, m7], 'T', {}, 9).find(x => x.pid === 'v');
+ok('merge: temporada de 7 semanas con 58 ataques y 5 no hechos', stm.weeks === 7 && stm.atk === 58 && stm.undone === 5);
+ok('merge: no une si aparecen juntos en un registro', mergePlayerSnapshots([s5, { ...s6, entries: { ...s6.entries, v: mk(31, 5, 5) } }], 'x', 'v', 'V', 9).conflicts.join() === '2026-12-05');
+
 if (process.argv[2] === 'unit') process.exit();
 
 // --- interfaz ---

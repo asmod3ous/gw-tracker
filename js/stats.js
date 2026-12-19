@@ -25,7 +25,8 @@ export function diffSnapshot(snap, prev) {
   for (const [pid, e] of Object.entries(snap.entries || {})) {
     // rebase: el registro anterior de este jugador estaba mal leído; esta carga es su nueva base (acumulado desde la semana 1)
     const p = e.rebase ? null : prev?.entries?.[pid];
-    const d = { name: e.name, rank: e.rank, flags: e.rebase && prev?.entries?.[pid] ? ['rebase'] : [] };
+    // también sin registro anterior: su acumulado es de toda la temporada (p. ej. antes se leyó con otro nombre)
+    const d = { name: e.name, rank: e.rank, flags: e.rebase && prev ? ['rebase'] : [] };
     for (const k of KEYS) {
       const v = (e[k] ?? 0) - (p ? (p[k] ?? 0) : 0);
       d[k] = v;
@@ -224,4 +225,42 @@ export function sameStatsGroups(items, get = (it, k) => it[k]) {
     groups.set(key, [...(groups.get(key) || []), it]);
   }
   return [...groups.values()].filter(g => g.length > 1);
+}
+
+/**
+ * Une dos jugadores (uno creado por un nombre mal leído): las entradas de `srcId` pasan a `dstId` en todos los
+ * registros. Si los dos aparecen en el mismo registro no se puede (serían dos personas): devuelve conflicts.
+ * Recalcula semanas y no hechos de las entradas de `dstId` cuyo registro anterior cambió de "nuevo" a "conocido",
+ * así quien quedó como nuevo por el nombre mal leído vuelve a contar el intervalo completo.
+ * @returns {{changed: object[], conflicts: string[]}} changed = registros modificados (copias) listos para guardar.
+ */
+export function mergePlayerSnapshots(snaps, srcId, dstId, dstName, perWeek = PER_WEEK) {
+  const all = sortSnapshots(snaps);
+  const conflicts = all.filter(s => s.entries?.[srcId] && s.entries?.[dstId]).map(s => s.date);
+  if (conflicts.length || srcId === dstId) return { changed: [], conflicts };
+  const before = new Map(all.map(s => [s.date, s]));
+  const after = all.map(s => {
+    if (!s.entries?.[srcId]) return s;
+    const entries = { ...s.entries };
+    entries[dstId] = { ...entries[srcId], name: dstName ?? entries[srcId].name };
+    delete entries[srcId];
+    return { ...s, entries };
+  });
+  const changed = new Set(after.filter((s, i) => s !== all[i]).map(s => s.date));
+  for (let i = 0; i < after.length; i++) {
+    const s = after[i], e = s.entries?.[dstId];
+    if (!e) continue;
+    const prevA = previousSnapshot(after, s), prevB = previousSnapshot(all, before.get(s.date));
+    const wasSrc = !!before.get(s.date).entries?.[srcId];
+    const knownNow = !!prevA?.entries?.[dstId], knownBefore = !!prevB?.entries?.[wasSrc ? srcId : dstId];
+    if (!prevA || !knownNow || knownBefore) continue;
+    // antes contaba como nuevo (semanas sugeridas, no hechos = 0) o como base desde la semana 1 por no tener
+    // registro anterior; ahora lo tiene: intervalo completo y diferencial contra ese registro
+    const { rebase, ...rest } = e;
+    const weeks = defaultWeeks(s.weekNo, prevA);
+    const delta = atkOf(e) - atkOf(prevA.entries[dstId]);
+    after[i] = { ...s, entries: { ...s.entries, [dstId]: { ...rest, weeks, undone: Math.max(0, perWeek * weeks - delta) } } };
+    changed.add(s.date);
+  }
+  return { changed: after.filter(s => changed.has(s.date)), conflicts: [] };
 }
