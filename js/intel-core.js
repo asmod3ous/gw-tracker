@@ -55,8 +55,58 @@ export function detectZone(px, W, H, C = 4) {
   return String(Math.min(3, Math.max(1, Math.floor(rel * 3) + 1)));
 }
 
-/** El bastión (stronghold, con candado) está siempre al centro del mapa; no lleva anillo verde. */
+/**
+ * Dónde suele estar el candado del bastión en capturas anchas de celular. Solo es el respaldo: con otra proporción de
+ * pantalla o con zoom el bastión se corre (p. ej. y = 0.46), así que primero se busca con findStrongholdLock.
+ */
 export const STRONGHOLD = { x: 0.5385, y: 0.508 };
+
+// escudo blanco con candado del bastión en gris, 16×16 (0 = negro, f = blanco); la ventana mide LOCK_SIZE anillos de lado
+const LOCK = ('84223aeddb457778a988ae9afea99998deccb713aeffffe7d911104754dfffe6d80105b7a76fffe5c81108704a4eeed4c80129837b3aeed5' +
+  'b8327ddcdd85bcc5acc67cb4ac9115c5abc67cb4ac8115c5abb57cb9bc8115c58bb7377777412aa53acb86751113ac66139cccd9148cb6573226acdbadc835783223259aa6433688');
+const LOCK_N = 16, LOCK_SIZE = 1.12;
+const LOCK_CELLS = [...LOCK].map((c, i) => ({ cx: i % LOCK_N, cy: (i / LOCK_N) | 0, v: parseInt(c, 16) }))
+  .filter(c => Math.hypot(c.cx - 7.5, c.cy - 7.5) <= 8); // sin las esquinas, que son fondo
+/** Parecido mínimo (correlación, -1..1): en capturas reales el candado da 0.90 o más y otras pantallas menos de 0.45. */
+const LOCK_MIN = 0.75;
+
+/**
+ * Busca el candado del bastión en el centro del mapa comparando con la plantilla (correlación normalizada).
+ * @param {number} d  diámetro de los anillos de esta captura (el escudo mide casi lo mismo)
+ * @returns {{x:number, y:number, score:number}|null} centro del escudo en píxeles; null si no aparece
+ */
+export function findStrongholdLock(px, W, H, C, d) {
+  const X0 = Math.round(W * 0.4), Y0 = Math.round(H * 0.25), w = Math.round(W * 0.28), h = Math.round(H * 0.42), I = w + 1;
+  // imagen integral de la luminancia: el promedio de cada celda sale con 4 sumas
+  const sum = new Float64Array(I * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0, i = ((Y0 + y) * W + X0) * C; x < w; x++, i += C) {
+      row += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      sum[(y + 1) * I + x + 1] = sum[y * I + x + 1] + row;
+    }
+  }
+  const n = LOCK_CELLS.length, tm = LOCK_CELLS.reduce((a, c) => a + c.v, 0) / n, ts = Math.sqrt(LOCK_CELLS.reduce((a, c) => a + (c.v - tm) ** 2, 0));
+  let best = null;
+  for (const k of [0.92, 1, 1.08]) {
+    const s = Math.round(d * LOCK_SIZE * k), edge = Array.from({ length: LOCK_N + 1 }, (_, i) => Math.round(i * s / LOCK_N));
+    const cells = LOCK_CELLS.map(c => {
+      const xa = edge[c.cx], xb = edge[c.cx + 1], ya = edge[c.cy] * I, yb = edge[c.cy + 1] * I;
+      return { a: ya + xa, b: ya + xb, c: yb + xa, d: yb + xb, area: (xb - xa) * (yb - ya) / I, t: c.v - tm };
+    });
+    if (cells.some(c => !c.area)) continue; // captura demasiado chica
+    const at = (x, y) => {
+      const o = y * I + x; let m = 0, q = 0, p = 0;
+      for (const c of cells) { const v = (sum[o + c.d] - sum[o + c.b] - sum[o + c.c] + sum[o + c.a]) / c.area; m += v; q += v * v; p += v * c.t; }
+      const sd = Math.sqrt(Math.max(0, q - m * m / n));
+      const score = sd > 1 ? p / (sd * ts) : 0;
+      if (!best || score > best.score) best = { x: X0 + x + s / 2, y: Y0 + y + s / 2, score, s };
+    };
+    const step = Math.max(1, Math.round(d / 24));
+    for (let y = 0; y + s <= h; y += step) for (let x = 0; x + s <= w; x += step) at(x, y);
+  }
+  return best && best.score >= LOCK_MIN ? { x: best.x, y: best.y, score: best.score } : null;
+}
 
 /** Recuadro donde va el nombre del defensor: debajo y a la izquierda del anillo (centrado bajo el retrato). */
 export function nameBoxForRing(r) {
@@ -362,7 +412,8 @@ export async function readMapCore(env, onStatus = () => {}) {
   const rings = findTowerRings(full.data, full.width, full.height, full.channels);
   const zone = detectZone(full.data, full.width, full.height, full.channels);
   const d = rings.length ? rings.map(r => r.d).sort((a, b) => a - b)[rings.length >> 1] : env.width * 0.025;
-  const sh = { x: STRONGHOLD.x * env.width, y: STRONGHOLD.y * env.height, d, stronghold: true };
+  const lock = findStrongholdLock(full.data, full.width, full.height, full.channels, d);
+  const sh = { x: lock?.x ?? STRONGHOLD.x * env.width, y: lock?.y ?? STRONGHOLD.y * env.height, d, stronghold: true };
   // fuera: íconos más chicos que una torre (la X roja de "sin ataques") y marcos rojos del retrato del bastión
   let kept = rings.filter(r => r.d >= d * 0.8 && Math.hypot(r.x - sh.x, r.y - sh.y) >= d * 1.5)
     .map(r => ({ ...r, ...ringGlyph(full.data, full.width, full.height, full.channels, r) }));
@@ -420,7 +471,11 @@ function grayInvert(img) {
  */
 export function keepTowerIds(newTowers, oldTowers = []) {
   const used = new Set();
+  // hay un solo bastión por zona: es el mismo aunque antes se haya leído mal el nombre o la posición
+  const oldMain = oldTowers.find(o => o.stronghold), newMain = newTowers.find(t => t.stronghold);
+  if (oldMain && newMain) used.add(oldMain.id);
   const byName = newTowers.map(tw => {
+    if (oldMain && tw === newMain) return oldMain;
     let best = null, score = 0;
     for (const o of oldTowers) {
       if (used.has(o.id) || !tw.name) continue;
